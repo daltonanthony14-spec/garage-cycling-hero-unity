@@ -31,12 +31,23 @@ namespace GCH
             return m;
         }
 
+        // photo detail tiles cut from the Nov 28 ride video (grey 0.5 = no change; the vertex colour sets the hue)
+        static Material Detail(Material m, string a, string b, float perMetre, float strength, float fade)
+        {
+            m.SetTexture("_DetailA", Resources.Load<Texture2D>("Textures/" + a));
+            m.SetTexture("_DetailB", Resources.Load<Texture2D>("Textures/" + b));
+            m.SetFloat("_DetailScale", perMetre); m.SetFloat("_DetailStrength", strength); m.SetFloat("_DetailFade", fade);
+            m.EnableKeyword("_DETAIL");
+            return m;
+        }
+
         public void Build()
         {
-            TerrainMat = Mat("Terrain", null, false, 0.25f);
-            RoadMat = Mat("ForestRoad", Textures.ForestRoad(tablet), true, 0.2f);
-            TrailMat = Mat("Singletrack", Textures.Singletrack(tablet), true, 0.2f);
-            FoliageMat = Mat("Foliage", null, true, 0.55f);
+            TerrainMat = Detail(Mat("Terrain", null, false, 0.25f), "det_litter", "det_verge", 0.45f, 0.7f, tablet ? 35 : 55);
+            RoadMat = Detail(Mat("ForestRoad", Textures.ForestRoad(tablet), true, 0.2f), "det_gravel", "det_gravel", 0.75f, 1.0f, tablet ? 30 : 45);
+            TrailMat = Detail(Mat("Singletrack", Textures.Singletrack(tablet), true, 0.2f), "det_litter", "det_litter", 0.6f, 0.6f, 25);
+            FoliageMat = Mat("Foliage", FoliageAtlas.Make(), true, 0.55f);
+            FoliageMat.SetFloat("_Cutoff", 0.42f); FoliageMat.SetFloat("_Translucency", 0.7f);
             SolidMat = Mat("Solid", null, false, 0.3f);
             BuildNearTerrain();
             BuildFarTerrain();
@@ -84,11 +95,19 @@ namespace GCH
             if (roadD < vergeOut)
             {
                 float k = 1 - GchMath.SmoothF((float)vergeIn, (float)vergeOut, (float)roadD);
-                Color brush = Color.Lerp(new Color(0.40f, 0.24f, 0.16f), new Color(0.42f, 0.38f, 0.22f), Mathf.Clamp01(0.5f + n2 * 1.5f));
+                // verge from the video: green clover and grass, dead straw-coloured grass, patches of rust-red brush
+                Color brush = Color.Lerp(new Color(0.26f, 0.36f, 0.15f), new Color(0.46f, 0.41f, 0.27f), Mathf.Clamp01(0.3f + n2 * 1.5f));
+                brush = Color.Lerp(brush, new Color(0.42f, 0.24f, 0.16f), Mathf.Clamp01(n1 * 2.5f - 0.6f));
                 c = Color.Lerp(c, brush, k * 0.8f);
+                // right at the road edge: the same dirt and spilled gravel as the edge of the road texture, so the seam disappears
+                float edge = 1 - GchMath.SmoothF((float)vergeIn - 0.4f, (float)vergeIn + 0.9f, (float)roadD);
+                c = Color.Lerp(c, new Color(0.38f, 0.33f, 0.28f), edge);
             }
             float frost = GchMath.SmoothF(560, 700, (float)h) * 0.12f;   // light frost on the verges up high
             c = Color.Lerp(c, new Color(0.7f, 0.72f, 0.74f), frost * Mathf.Clamp01(0.5f + n2));
+            // alpha picks the photo detail: 1 = leaf litter / forest floor, 0 = green verge (clover, grass, ferns)
+            float verge = roadD < vergeOut + 3 ? 1 - GchMath.SmoothF((float)vergeIn, (float)vergeOut + 3, (float)roadD) : 0;
+            c.a = Mathf.Clamp01(1 - verge * Mathf.Clamp01(0.7f + n1));
             return c;
         }
 
@@ -108,29 +127,38 @@ namespace GCH
             for (int ci = 0; ci < nx - 1; ci += CH)
             {
                 int i1 = Mathf.Min(ci + CH, nx - 1), j1 = Mathf.Min(cj + CH, nz - 1);
-                // chunks far from the trail use every second sample
+                // chunks far from the trail use every second sample; every chunk also gets a coarse 16 m copy for distance
                 float minD = 1e9f; for (int j = cj; j <= j1; j += 4) for (int i = ci; i <= i1; i += 4) minD = Mathf.Min(minD, RD[j * nx + i]);
                 int stepI = minD > (tablet ? 120 : 220) ? 2 : 1;
-                var mk = new MeshKit();
-                int cols = (i1 - ci) / stepI + 1, rows = (j1 - cj) / stepI + 1;
-                for (int r = 0; r < rows; r++) for (int q = 0; q < cols; q++)
+                Mesh Chunk(int stp)
                 {
-                    int i = Mathf.Min(ci + q * stepI, i1), j = Mathf.Min(cj + r * stepI, j1);
-                    float h = H[j * nx + i];
-                    float hl = H[j * nx + Mathf.Max(i - 1, 0)], hr = H[j * nx + Mathf.Min(i + 1, nx - 1)];
-                    float hu = H[Mathf.Max(j - 1, 0) * nx + i], hd = H[Mathf.Min(j + 1, nz - 1) * nx + i];
-                    // normal in Unity space (z flipped)
-                    Vector3 nrm = new Vector3(-(hr - hl) / (2 * st), 1, (hd - hu) / (2 * st)).normalized;
-                    double x = D.x0 + i * st, z = D.z0 + j * st;
-                    mk.Add(Track.ToUnity(x, h, z), nrm, GroundColor(x, z, h, nrm.y, RD[j * nx + i], FR[j * nx + i]));
+                    var mk = new MeshKit();
+                    int cols = (i1 - ci + stp - 1) / stp + 1, rows = (j1 - cj + stp - 1) / stp + 1;
+                    for (int r = 0; r < rows; r++) for (int q = 0; q < cols; q++)
+                    {
+                        int i = Mathf.Min(ci + q * stp, i1), j = Mathf.Min(cj + r * stp, j1);
+                        float h = H[j * nx + i];
+                        int s2 = Mathf.Max(1, stp / 2);
+                        float hl = H[j * nx + Mathf.Max(i - s2, 0)], hr = H[j * nx + Mathf.Min(i + s2, nx - 1)];
+                        float hu = H[Mathf.Max(j - s2, 0) * nx + i], hd = H[Mathf.Min(j + s2, nz - 1) * nx + i];
+                        // normal in Unity space (z flipped)
+                        Vector3 nrm = new Vector3(-(hr - hl) / (2 * st * s2), 1, (hd - hu) / (2 * st * s2)).normalized;
+                        double x = D.x0 + i * st, z = D.z0 + j * st;
+                        mk.Add(Track.ToUnity(x, h, z), nrm, GroundColor(x, z, h, nrm.y, RD[j * nx + i], FR[j * nx + i]));
+                    }
+                    for (int r = 0; r < rows - 1; r++) for (int q = 0; q < cols - 1; q++)
+                    {
+                        int a = r * cols + q, b = a + 1, c = a + cols, d = c + 1;
+                        mk.Tri(a, b, c, Vector3.up); mk.Tri(b, d, c, Vector3.up);
+                    }
+                    AddSkirt(mk, cols, rows, stp > 2 ? 10f : 4f);
+                    return mk.ToMesh("terrain");
                 }
-                for (int r = 0; r < rows - 1; r++) for (int q = 0; q < cols - 1; q++)
-                {
-                    int a = r * cols + q, b = a + 1, c = a + cols, d = c + 1;
-                    mk.Tri(a, b, c, Vector3.up); mk.Tri(b, d, c, Vector3.up);
-                }
-                AddSkirt(mk, cols, rows, 4f);
-                MakeGO($"chunk {ci}_{cj}", mk.ToMesh("terrain"), TerrainMat, parent);
+                var near = MakeGO($"chunk {ci}_{cj}", Chunk(stepI), TerrainMat, parent);
+                var far = MakeGO("coarse", Chunk(4), TerrainMat, near.transform);
+                var lod = near.AddComponent<LODGroup>();
+                lod.SetLODs(new[] { new LOD(tablet ? 1.0f : 0.55f, new Renderer[] { near.GetComponent<MeshRenderer>() }), new LOD(0f, new Renderer[] { far.GetComponent<MeshRenderer>() }) });
+                lod.RecalculateBounds();
             }
         }
 
@@ -244,6 +272,8 @@ namespace GCH
             Foliage.transform.SetParent(root, false);
             Foliage.Init(FoliageMat, tablet ? 420 : 750, tablet ? 160 : 260);
             Foliage.MarkSmall(lib.Fern); Foliage.MarkSmall(lib.Brush);
+            Foliage.SetFar(lib.Fir, lib.FirFar); Foliage.SetFar(lib.Hemlock, lib.HemlockFar); Foliage.SetFar(lib.Alder, lib.AlderFar); Foliage.SetFar(lib.Maple, lib.MapleFar);
+            Foliage.FarDistance = tablet ? 70 : 140;
             var rnd = new System.Random(20261128);
             double L = tr.L; double stepS = tablet ? 11 : 7;
             int perStep = tablet ? 5 : 7;
@@ -269,7 +299,7 @@ namespace GCH
                     if (cut && d < 170)
                     {   // replanted clearcut: 3-6 m firs, open sky, brush
                         if (pick < 0.55) Foliage.Add(lib.YoungFir, p, yaw, 0.6f + (float)rnd.NextDouble() * 0.6f);
-                        else Foliage.Add(lib.Brush, p, yaw, 0.35f + (float)rnd.NextDouble() * 0.35f);
+                        else Foliage.Add(lib.Brush, p, yaw, 0.6f + (float)rnd.NextDouble() * 0.4f);
                         continue;
                     }
                     if (road && d < 30)
@@ -287,7 +317,21 @@ namespace GCH
                     }
                 }
                 // verge: sword ferns, salmonberry / red-osier brush, close to the road
-                int verge = tablet ? 3 : 6;
+                // understory between the verge and the trees: salmonberry, ferns and the odd young fir
+                for (int q = 0; q < (tablet ? 3 : 5); q++)
+                {
+                    double side = rnd.NextDouble() < 0.5 ? -1 : 1, d = clear + 2 + rnd.NextDouble() * 16;
+                    var T2 = tr.At(s + (rnd.NextDouble() - 0.5) * stepS);
+                    double x = T2.x + rx * side * d, z = T2.z + rz * side * d;
+                    double rd = tr.RoadQuery(x, z, out _, out double qs);
+                    if (rd < (tr.OnForestRoad(qs) ? Track.ForestRoadHalfWidth + 2 : 1.5)) continue;
+                    Vector3 p = Track.ToUnity(x, tr.TerrainH(x, z) - 0.05, z);
+                    float yaw = (float)(rnd.NextDouble() * 360); double pick = rnd.NextDouble();
+                    if (pick < 0.5) Foliage.Add(lib.Brush, p, yaw, 0.8f + (float)rnd.NextDouble() * 0.7f);
+                    else if (pick < 0.85) Foliage.Add(lib.Fern, p, yaw, 0.9f + (float)rnd.NextDouble() * 0.5f);
+                    else Foliage.Add(lib.YoungFir, p, yaw, 0.5f + (float)rnd.NextDouble() * 0.6f);
+                }
+                int verge = tablet ? 5 : 8;
                 for (int q = 0; q < verge; q++)
                 {
                     double side = rnd.NextDouble() < 0.5 ? -1 : 1;
@@ -300,7 +344,7 @@ namespace GCH
                     Vector3 p = Track.ToUnity(x, tr.TerrainH(x, z) - 0.05, z);
                     float yaw = (float)(rnd.NextDouble() * 360);
                     if (rnd.NextDouble() < (cut ? 0.25 : 0.62)) Foliage.Add(lib.Fern, p, yaw, 0.7f + (float)rnd.NextDouble() * 0.6f);
-                    else Foliage.Add(lib.Brush, p, yaw, 0.3f + (float)rnd.NextDouble() * 0.35f);
+                    else Foliage.Add(lib.Brush, p, yaw, 0.5f + (float)rnd.NextDouble() * 0.4f);
                 }
             }
             Foliage.Finish();
@@ -396,8 +440,8 @@ namespace GCH
             RenderSettings.ambientProbe = sh;
 
             RenderSettings.fog = true; RenderSettings.fogMode = FogMode.ExponentialSquared;
-            RenderSettings.fogColor = new Color(0.70f, 0.78f, 0.88f);
-            RenderSettings.fogDensity = tablet ? 0.00045f : 0.00032f;
+            RenderSettings.fogColor = new Color(0.74f, 0.80f, 0.86f);
+            RenderSettings.fogDensity = 0.0009f;   // aerial haze: the far ridges go soft and blue-grey
             return sun;
         }
     }

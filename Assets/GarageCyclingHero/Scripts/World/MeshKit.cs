@@ -72,6 +72,7 @@ namespace GCH
         /// <summary>A box between two points (for branches, lattice members, posts).</summary>
         public void Beam(Vector3 a, Vector3 b, float w, Color col)
         {
+            if ((b - a).sqrMagnitude < 1e-8f || float.IsNaN(a.x + a.y + a.z + b.x + b.y + b.z)) return;   // a zero-length or bad beam would put NaNs in the mesh
             Vector3 dir = (b - a).normalized;
             Vector3 side = Vector3.Cross(dir, Mathf.Abs(dir.y) > 0.9f ? Vector3.right : Vector3.up).normalized * w * 0.5f;
             Vector3 up = Vector3.Cross(side, dir).normalized * w * 0.5f;

@@ -18,8 +18,12 @@ namespace GCH
         public bool Tablet;
         Transform bike, steer; Camera cam;
         WorldBuilder world;
+        public DynamicRes Res;
 
-        void Awake()
+        void Awake() => Init();
+
+        /// <summary>Everything Awake does; public so the editor screenshot tool can build the ride outside play mode.</summary>
+        public void Init()
         {
             // Aim for the screen's own refresh rate. The Lenovo panel is 90 Hz only, and asking for 60 there
             // makes Android pace the app at 45 (half of 90), because 60 doesn't divide 90.
@@ -71,7 +75,14 @@ namespace GCH
                 Hud.Banner($"SUMMIT · REP {r.Rep}\n<size=26>{line2}\nBACK TO THE BOTTOM · REP {Ride.RepN}</size>", 6);
             };
             Hud.Note("Raging River · gravel road climb to the summit (" + (Hud.Imperial ? "1,533 ft" : "467 m") + "). Climb reps: the summit puts you back at the bottom.", 8);
+            if (Application.isMobilePlatform && Tablet) Res = gameObject.AddComponent<DynamicRes>();
+            if (Bench.Requested()) StartBench();
         }
+
+        void StartBench() { var b = gameObject.AddComponent<Bench>(); b.Ctl = this; b.Run(); }
+
+        /// <summary>Editor screenshot tool: park the rider at distance s and place bike and camera.</summary>
+        public Camera ShotAt(double s) { Ride.JumpTo(s); Ride.paused = true; Ride.lean = 0; Place(0.016f); return cam; }
 
         static string Hud_Clock(double t) => Hud.Clock(t);
 
@@ -153,6 +164,7 @@ namespace GCH
             if (k.sKey.wasPressedThisFrame) OnButton("SOUND");
             if (k.rKey.wasPressedThisFrame) { Ride.JumpTo(Track.StartS); Ride.RepSkip = false; }
             if (k.jKey.wasPressedThisFrame) Ride.JumpTo(2850);
+            if (k.bKey.wasPressedThisFrame && GetComponent<Bench>() == null) StartBench();
 #endif
         }
     }

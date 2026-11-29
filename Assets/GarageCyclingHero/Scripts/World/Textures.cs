@@ -26,7 +26,7 @@ namespace GCH
                 double nu = u * 40, nv = v * 96;
                 float n1 = (float)Noise.N2(nu * 0.25, nv * 0.25), n2 = (float)Noise.N2(nu * 1.3 + 7, nv * 1.3 - 3), n3 = (float)Noise.N2(nu * 4.1 - 11, nv * 4.1 + 5);
                 float stoneMask = Mathf.Clamp01(0.5f + n3 * 1.6f);
-                Color col = Mix(dark, stone, 0.35f + 0.5f * stoneMask + 0.15f * n2);
+                Color col = Mix(dark, stone, 0.6f + 0.25f * stoneMask + 0.1f * n2);   // low contrast: the photo detail brings the stones
                 // the two wheel tracks: smoother, a bit darker and compacted
                 float tr = Mathf.Min(Mathf.Abs(u - 0.27f), Mathf.Abs(u - 0.73f));
                 float track = 1 - GchMath.SmoothF(0.05f, 0.11f, tr + n1 * 0.02f);

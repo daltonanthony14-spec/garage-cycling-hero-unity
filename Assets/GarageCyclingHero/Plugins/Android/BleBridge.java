@@ -16,6 +16,7 @@ import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
 import android.bluetooth.le.ScanFilter;
+import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
 import android.content.Context;
@@ -23,6 +24,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelUuid;
+import android.os.SystemClock;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -65,51 +67,105 @@ public class BleBridge {
 
     void log(String m) { try { listener.onLog(m); } catch (Throwable ignored) {} }
 
-    /** Scan for one device of 'kind'. servicesCsv: service UUIDs to match (any), namePrefix: or a name prefix, companyId: or manufacturer id (-1 = none). */
-    public void scan(final String kind, final String servicesCsv, final String namePrefix, final int companyId, final int timeoutMs) {
+    // ---------------- scanning ----------------
+    // One shared scan looks for every kind of device still wanted (trainer, heart rate, Clicks) at the same time.
+    // C# asks with scanFor(kind, howMany, timeout); each result is sorted into a kind by what it advertises.
+    static final ParcelUuid CPS_UUID = ParcelUuid.fromString("00001818-0000-1000-8000-00805f9b34fb");
+    static final ParcelUuid HRS_UUID = ParcelUuid.fromString("0000180d-0000-1000-8000-00805f9b34fb");
+    static final ParcelUuid ZWIFT_UUID = ParcelUuid.fromString("0000fc82-0000-1000-8000-00805f9b34fb");
+    static final int ZWIFT_CO = 0x094a;
+    final Map<String, Integer> want = new HashMap<>();
+    final Map<String, Long> wantUntil = new HashMap<>();
+
+    /** Look for 'count' more devices of 'kind' ("trainer", "hr", "click") for up to timeoutMs. count 0 stops looking for that kind. */
+    public void scanFor(final String kind, final int count, final int timeoutMs) {
         main.post(() -> {
+            if (count <= 0) { want.remove(kind); wantUntil.remove(kind); if (want.isEmpty()) stopScanInternal(); return; }
             if (adapter == null || !adapter.isEnabled()) { log("Bluetooth is off"); listener.onScanDone(kind, false); return; }
-            stopScanInternal();
-            BluetoothLeScanner sc = adapter.getBluetoothLeScanner();
-            if (sc == null) { log("No BLE scanner"); listener.onScanDone(kind, false); return; }
-            List<ScanFilter> filters = new ArrayList<>();
-            if (servicesCsv != null && servicesCsv.length() > 0)
-                for (String u : servicesCsv.split(",")) filters.add(new ScanFilter.Builder().setServiceUuid(ParcelUuid.fromString(u.trim())).build());
-            if (companyId >= 0) filters.add(new ScanFilter.Builder().setManufacturerData(companyId, new byte[0]).build());
-            final boolean byName = namePrefix != null && namePrefix.length() > 0;
-            ScanSettings set = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
-            scanCb = new ScanCallback() {
-                @Override public void onScanResult(int type, ScanResult r) {
-                    BluetoothDevice d = r.getDevice();
-                    String addr = d.getAddress();
-                    if (conns.containsKey(addr) || ignored.contains(addr)) return;
-                    // FTMS adverts carry a machine-type field; skip treadmills, rowers etc. (bit 5 = indoor bike)
-                    if ("trainer".equals(kind) && r.getScanRecord() != null) {
-                        byte[] sd = r.getScanRecord().getServiceData(FTMS_UUID);
-                        if (sd != null && sd.length >= 3 && (((sd[1] & 0xff) | ((sd[2] & 0xff) << 8)) & 0x20) == 0) {
-                            String n0 = r.getScanRecord().getDeviceName();
-                            if (ignored.add(addr)) log("Skipped " + (n0 == null ? addr : n0) + " (not a bike trainer)");
-                            return;
-                        }
-                    }
-                    String nm = r.getScanRecord() != null && r.getScanRecord().getDeviceName() != null ? r.getScanRecord().getDeviceName() : d.getName();
-                    if (byName && filters.isEmpty() && (nm == null || !nm.startsWith(namePrefix))) return;
-                    stopScanInternal();
-                    listener.onFound(kind, addr, nm == null ? "" : nm);
-                    connect(kind, addr);
-                }
-                @Override public void onScanFailed(int code) { log("Scan failed " + code); listener.onScanDone(kind, false); }
-            };
-            // name-prefix devices (Zwift Click) are matched in the callback; an unfiltered scan is allowed while the app is in front
-            if (filters.isEmpty()) sc.startScan(null, set, scanCb); else sc.startScan(filters, set, scanCb);
-            log("Scanning for " + kind);
-            main.postDelayed(() -> { if (scanCb != null) { stopScanInternal(); listener.onScanDone(kind, false); } }, timeoutMs);
+            want.put(kind, count); wantUntil.put(kind, SystemClock.uptimeMillis() + timeoutMs);
+            log("Searching for " + kind + (count > 1 ? " x" + count : ""));
+            if (scanCb == null) startScanInternal();
         });
     }
 
-    public void stopScan() { main.post(this::stopScanInternal); }
+    /** Stop looking for everything. */
+    public void stopScan() { main.post(() -> { want.clear(); wantUntil.clear(); stopScanInternal(); }); }
+
+    void startScanInternal() {
+        BluetoothLeScanner sc = adapter.getBluetoothLeScanner();
+        if (sc == null) { log("Scan failed: no BLE scanner"); failAll(); return; }
+        List<ScanFilter> filters = new ArrayList<>();
+        filters.add(new ScanFilter.Builder().setServiceUuid(FTMS_UUID).build());
+        filters.add(new ScanFilter.Builder().setServiceUuid(CPS_UUID).build());
+        filters.add(new ScanFilter.Builder().setServiceUuid(HRS_UUID).build());
+        filters.add(new ScanFilter.Builder().setServiceUuid(ZWIFT_UUID).build());
+        filters.add(new ScanFilter.Builder().setManufacturerData(ZWIFT_CO, new byte[0]).build());
+        ScanSettings set = new ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).build();
+        scanCb = new ScanCallback() {
+            @Override public void onScanResult(int type, ScanResult r) { onResult(r); }
+            @Override public void onScanFailed(int code) { log("Scan failed " + code); scanCb = null; failAll(); }
+        };
+        try { sc.startScan(filters, set, scanCb); }
+        catch (Throwable t) { log("Scan failed " + t); scanCb = null; failAll(); return; }
+        main.removeCallbacks(tick); main.postDelayed(tick, 1000);
+    }
+
+    // once a second: give up on kinds whose time ran out
+    final Runnable tick = new Runnable() {
+        @Override public void run() {
+            if (scanCb == null) return;
+            long now = SystemClock.uptimeMillis();
+            for (String k : new ArrayList<>(want.keySet())) {
+                Long until = wantUntil.get(k);
+                if (until != null && now > until) { want.remove(k); wantUntil.remove(k); listener.onScanDone(k, false); }
+            }
+            if (want.isEmpty()) stopScanInternal(); else main.postDelayed(this, 1000);
+        }
+    };
+
+    void failAll() {
+        for (String k : new ArrayList<>(want.keySet())) listener.onScanDone(k, false);
+        want.clear(); wantUntil.clear();
+    }
+
+    static boolean has(ScanRecord rec, ParcelUuid u) {
+        List<ParcelUuid> l = rec.getServiceUuids();
+        return (l != null && l.contains(u)) || rec.getServiceData(u) != null;
+    }
+
+    void onResult(ScanResult r) {
+        BluetoothDevice d = r.getDevice();
+        String addr = d.getAddress();
+        if (conns.containsKey(addr) || ignored.contains(addr)) return;
+        ScanRecord rec = r.getScanRecord(); if (rec == null) return;
+        String nm = rec.getDeviceName() != null ? rec.getDeviceName() : d.getName();
+        String kind = null;
+        if (has(rec, FTMS_UUID)) {
+            // FTMS adverts carry a machine-type field; skip treadmills, rowers etc. (bit 5 = indoor bike)
+            byte[] sd = rec.getServiceData(FTMS_UUID);
+            if (sd != null && sd.length >= 3 && (((sd[1] & 0xff) | ((sd[2] & 0xff) << 8)) & 0x20) == 0) {
+                if (ignored.add(addr)) log("Skipped " + (nm == null ? addr : nm) + " (not a bike trainer)");
+                return;
+            }
+            kind = "trainer";
+        }
+        else if (has(rec, CPS_UUID)) kind = "trainer";
+        else if (rec.getManufacturerSpecificData(ZWIFT_CO) != null || has(rec, ZWIFT_UUID)) kind = "click";
+        else if (has(rec, HRS_UUID)) kind = "hr";
+        if (kind == null) return;
+        Integer n = want.get(kind);
+        if (n == null || n <= 0) return;
+        if (n == 1) { want.remove(kind); wantUntil.remove(kind); } else want.put(kind, n - 1);
+        byte[] mfr = rec.getManufacturerSpecificData(ZWIFT_CO);
+        log("Found " + kind + " " + (nm == null ? addr : nm) + (mfr != null ? " (id " + toHex(mfr) + ")" : "") + " signal " + r.getRssi());
+        listener.onFound(kind, addr, nm == null ? "" : nm);
+        connect(kind, addr);
+        if (!want.containsKey(kind)) listener.onScanDone(kind, true);
+        if (want.isEmpty()) stopScanInternal();
+    }
 
     void stopScanInternal() {
+        main.removeCallbacks(tick);
         if (scanCb != null && adapter != null && adapter.getBluetoothLeScanner() != null) {
             try { adapter.getBluetoothLeScanner().stopScan(scanCb); } catch (Throwable ignored) {}
         }

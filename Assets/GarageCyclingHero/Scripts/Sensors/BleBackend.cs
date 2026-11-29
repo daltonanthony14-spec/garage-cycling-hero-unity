@@ -56,7 +56,8 @@ namespace GCH.Sensors
 
         public void Pump(IBleEvents target) { while (queue.TryDequeue(out var a)) { try { a(target); } catch (Exception e) { Debug.LogException(e); } } }
 
-        public void Scan(string kind, string servicesCsv, string namePrefix, int companyId, int timeoutMs = 15000) => Call("scan", kind, servicesCsv ?? "", namePrefix ?? "", companyId, timeoutMs);
+        /// <summary>Look for <paramref name="count"/> more devices of a kind ("trainer", "hr", "click"). All kinds share one scan; 0 stops that kind.</summary>
+        public void ScanFor(string kind, int count, int timeoutMs) => Call("scanFor", kind, count, timeoutMs);
         public void StopScan() => Call("stopScan");
         public void Ignore(string addr) => Call("ignore", addr);
         public void Connect(string kind, string addr) => Call("connect", kind, addr);

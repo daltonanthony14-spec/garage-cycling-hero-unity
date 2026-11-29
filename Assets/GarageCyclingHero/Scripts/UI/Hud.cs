@@ -12,7 +12,8 @@ namespace GCH
     {
         public RideController Ctl;
         Font font; Text power, powerSub, zone, speed, speedU, grade, surface, summit, hr, cad, dist, gain, time, rep, note, banner, src, fps, bleLog;
-        Image zoneBar, fade; RawImage grain; Image gradeChip;
+        Image zoneBar, fade; RawImage grain; Image gradeChip, devBar;
+        DevicePanel devices;
         readonly Dictionary<string, Text> btnText = new Dictionary<string, Text>();
         float noteUntil, bannerUntil, fadeA;
         static readonly Color Ink = new Color(0.93f, 0.91f, 0.86f), Dim = new Color(0.70f, 0.68f, 0.63f), Panel = new Color(0.04f, 0.04f, 0.035f, 0.52f);
@@ -86,27 +87,29 @@ namespace GCH
             gain = Label(br.rectTransform, "", 26, Ink, new Vector2(16, -46), new Vector2(300, 32), TextAnchor.UpperLeft, FontStyle.Bold);
             time = Label(br.rectTransform, "", 26, Ink, new Vector2(16, -80), new Vector2(300, 32), TextAnchor.UpperLeft, FontStyle.Bold);
 
-            // right edge buttons
-            string[] ids = { "TRAINER", "HR", "CLICK", "-", "+", "UNITS", "SOUND", "MODE", "PAUSE", "QUALITY" };
+            // right edge buttons. DEVICES opens one panel for the trainer, both Clicks and the heart rate strap.
+            string[] ids = { "DEVICES", "-", "+", "UNITS", "SOUND", "MODE", "PAUSE", "QUALITY" };
             for (int i = 0; i < ids.Length; i++)
             {
                 string id = ids[i];
-                bool small = id == "-" || id == "+";
-                float y = -200 - i * 58;
-                var b = Img(root, "Btn " + id, new Vector2(1, 1), new Vector2(1, 1), new Vector2(-24, y), new Vector2(small ? 88 : 150, 50), new Color(0.04f, 0.04f, 0.035f, 0.62f));
+                bool small = id == "-" || id == "+", dev = id == "DEVICES";
+                int row = i == 0 ? 0 : i <= 2 ? 1 : i - 1;
+                float y = -200 - row * 58 - (i > 0 ? 18 : 0);   // DEVICES is taller, so everything below it moves down
+                var b = Img(root, "Btn " + id, new Vector2(1, 1), new Vector2(1, 1), new Vector2(id == "-" ? -24 - 94 : -24, y), new Vector2(small ? 88 : 182, dev ? 68 : 50), new Color(0.04f, 0.04f, 0.035f, 0.62f));
                 b.rectTransform.pivot = new Vector2(1, 1);
-                if (id == "+") b.rectTransform.anchoredPosition = new Vector2(-24, -200 - 3 * 58);
-                if (id == "-") b.rectTransform.anchoredPosition = new Vector2(-24 - 94, -200 - 3 * 58);
-                if (i > 4) b.rectTransform.anchoredPosition = new Vector2(-24, -200 - (i - 1) * 58);
-                var t = Label(b.rectTransform, id, small ? 30 : 17, Ink, Vector2.zero, Vector2.zero, TextAnchor.MiddleCenter, FontStyle.Bold);
+                if (dev) { devBar = Img(b.rectTransform, "Bar", new Vector2(0, 0), new Vector2(0, 1), Vector2.zero, new Vector2(8, 0), Dim); devBar.raycastTarget = false; }
+                var t = Label(b.rectTransform, id, small ? 30 : dev ? 20 : 17, Ink, Vector2.zero, Vector2.zero, TextAnchor.MiddleCenter, FontStyle.Bold);
                 t.rectTransform.anchorMin = Vector2.zero; t.rectTransform.anchorMax = Vector2.one; t.rectTransform.offsetMin = t.rectTransform.offsetMax = Vector2.zero;
                 btnText[id] = t;
                 var btn = b.gameObject.AddComponent<Button>(); btn.targetGraphic = b;
-                btn.onClick.AddListener(() => Ctl.OnButton(id));
+                if (dev) btn.onClick.AddListener(() => devices.Toggle()); else btn.onClick.AddListener(() => Ctl.OnButton(id));
             }
+
+            devices = gameObject.AddComponent<DevicePanel>(); devices.Ctl = Ctl; devices.Build(root, font);
 
             grain = new GameObject("Grain", typeof(RawImage)).GetComponent<RawImage>();
             grain.transform.SetParent(root, false); grain.texture = Textures.Grain(); grain.raycastTarget = false; grain.color = new Color(1, 1, 1, 0.22f);
+            grain.gameObject.SetActive(false);   // a full-screen blended layer at native resolution costs the tablet ~1 ms a frame
             var gr = grain.rectTransform; gr.anchorMin = Vector2.zero; gr.anchorMax = Vector2.one; gr.offsetMin = gr.offsetMax = Vector2.zero;
         }
 
@@ -148,7 +151,7 @@ namespace GCH
             if (Time.unscaledTime > bannerUntil) banner.text = "";
             if (fadeA > 0) { fadeA = Mathf.Max(0, fadeA - Time.unscaledDeltaTime / 1.4f); fade.color = new Color(0, 0, 0, fadeA); }
             fpsFrames++; fpsWorst = Mathf.Max(fpsWorst, Time.unscaledDeltaTime);
-            if (Time.unscaledTime - fpsStart >= 1f) { float span = Time.unscaledTime - fpsStart; FrameTimingManager.CaptureFrameTimings(); string work = FrameTimingManager.GetLatestTimings(1, ft) > 0 ? $"   CPU {ft[0].cpuMainThreadFrameTime:0} GPU {ft[0].gpuFrameTime:0}" : ""; fps.text = $"{fpsFrames / span:0} FPS   SLOWEST {fpsWorst * 1000:0} MS{work}"; fpsFrames = 0; fpsWorst = 0; fpsStart = Time.unscaledTime; }
+            if (Time.unscaledTime - fpsStart >= 1f) { float span = Time.unscaledTime - fpsStart; FrameTimingManager.CaptureFrameTimings(); string work = FrameTimingManager.GetLatestTimings(1, ft) > 0 ? $"   CPU {ft[0].cpuMainThreadFrameTime:0} GPU {ft[0].gpuFrameTime:0}" : ""; fps.text = $"{fpsFrames / span:0} FPS   SLOWEST {fpsWorst * 1000:0} MS{work}{(Ctl.Res ? $"   RES {Ctl.Res.Scale * 100:0}%" : "")}"; fpsFrames = 0; fpsWorst = 0; fpsStart = Time.unscaledTime; }
             var r = grain.uvRect; grain.uvRect = new Rect(UnityEngine.Random.value, UnityEngine.Random.value, Screen.width / 256f, Screen.height / 256f);
             if (Time.unscaledTime - lastUpdate < 0.1f) return;   // 10 Hz text refresh is plenty and saves the tablet's CPU
             lastUpdate = Time.unscaledTime;
@@ -177,9 +180,9 @@ namespace GCH
             gain.text = "CLIMB  " + (imp ? Math.Round(R.gain * 3.28084) + " FT" : Math.Round(R.gain) + " M");
             time.text = "TIME   " + Clock(R.time);
             { var L = S.Log; var sb = new System.Text.StringBuilder(); for (int i = Math.Max(0, L.Count - 6); i < L.Count; i++) sb.AppendLine(L[i]); bleLog.text = sb.ToString(); }
-            btnText["TRAINER"].text = S.TrainerConnected ? (S.TrainerReady ? "TRAINER ON" : "TRAINER...") : S.FakeTrainer ? "FAKE TRNR" : "TRAINER";
-            btnText["HR"].text = S.HrLive ? "HR ON" : S.FakeHr ? "FAKE HR" : "HR";
-            btnText["CLICK"].text = S.ClickCount > 0 ? "CLICK " + S.ClickCount + "/2" : "CLICK";
+            { int n = S.LiveCount; bool busy = S.AnySearching;
+              btnText["DEVICES"].text = n == 0 && !busy ? "CONNECT\n<size=14>DEVICES</size>" : "DEVICES " + n + "/4" + (busy ? "\n<size=14>SEARCHING...</size>" : S.ScanStuck ? "\n<size=14>BLUETOOTH STUCK</size>" : "");
+              devBar.color = n == 4 ? new Color(0.40f, 0.72f, 0.38f) : busy ? new Color(0.92f, 0.78f, 0.30f) : S.ScanStuck ? new Color(0.88f, 0.30f, 0.28f) : Dim; }
             btnText["UNITS"].text = imp ? "IMPERIAL" : "METRIC";
             btnText["SOUND"].text = Ctl.Audio != null && Ctl.Audio.On ? "SOUND ON" : "SOUND OFF";
             btnText["MODE"].text = R.Set.ClimbReps ? "CLIMB REPS" : "FULL LOOP";

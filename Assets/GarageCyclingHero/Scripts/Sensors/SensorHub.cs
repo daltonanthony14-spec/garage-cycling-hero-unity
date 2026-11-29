@@ -3,6 +3,7 @@
 //   T  toggle a fake trainer (power = target, use - / + or the arrow keys)    H  toggle a fake heart rate
 //   [  fake Click press, code 0x40 (easier)    ]  fake Click press, code 0x10 (harder)
 // Each fake press is sent by BOTH fake units 40 ms apart, to prove duplicate presses are ignored.
+// ConnectAll() searches for every missing device at once; TrainerRow/HrRow/ClickRow feed the Devices panel.
 using System;
 using System.Collections.Generic;
 using UnityEngine;
@@ -39,7 +40,25 @@ namespace GCH.Sensors
         public readonly List<string> Log = new List<string>();
 
         // fake devices (editor)
-        public bool FakeTrainer, FakeHr;
+        public bool FakeTrainer, FakeHr, FakeClicks;
+
+        // ---------------- per-device status for the Devices panel ----------------
+        public enum Dev { Off, Searching, Connecting, Live, Reconnecting, NotFound }
+        public struct Row { public Dev st; public string name, detail; }
+        const int SearchMs = 30000;
+        Dev trainerScan, hrScan, clickScan; double trainerEnd, hrEnd, clickEnd;
+        string trainerPending, hrPending; readonly HashSet<string> clickPending = new HashSet<string>();
+        int trainerFails, hrFails, clickFails; bool trainerNoControl;
+        string trainerMsg, hrMsg, clickMsg;
+        readonly Dictionary<string, int> clickSide = new Dictionary<string, int>();      // -1 left (easier), +1 right (harder), 0 not known yet
+        readonly Dictionary<string, string> devName = new Dictionary<string, string>();
+        readonly HashSet<string> clickDown = new HashSet<string>();                       // was connected, reconnecting now
+        /// <summary>The tablet's Bluetooth scanner refused to start (needs Bluetooth off and on).</summary>
+        public bool ScanStuck;
+        public bool RealBle => ble.Available;
+        public bool AnySearching => trainerScan == Dev.Searching || hrScan == Dev.Searching || clickScan == Dev.Searching || trainerPending != null || hrPending != null || clickPending.Count > 0;
+        public int LiveCount => (TrainerRow().st == Dev.Live ? 1 : 0) + (HrRow().st == Dev.Live ? 1 : 0) + (ClickRow(-1).st == Dev.Live ? 1 : 0) + (ClickRow(+1).st == Dev.Live ? 1 : 0);
+        public int SearchLeft(string kind) { double end = kind == "trainer" ? trainerEnd : kind == "hr" ? hrEnd : clickEnd; return Mathf.Max(0, Mathf.CeilToInt((float)(end - Time.realtimeSinceStartup))); }
 
         double[] Gears => Ride != null && Ride.Mtb ? TrainerMath.GearsMtb : TrainerMath.GearsGravel;
         double Circ => Ride != null && Ride.Mtb ? TrainerMath.CircMtb : TrainerMath.CircGravel;
@@ -74,32 +93,152 @@ namespace GCH.Sensors
             EditorKeys();
         }
 
-        // ---------------- buttons ----------------
-        public void ToggleTrainer()
+        // ---------------- connecting ----------------
+        /// <summary>Search for every device that is not connected yet, all at the same time.</summary>
+        public void ConnectAll()
         {
-            if (!ble.Available) { FakeTrainer = !FakeTrainer; if (!FakeTrainer) Ride?.DropExternal(); Say(FakeTrainer ? "Fake trainer on (editor). Gears and Clicks now shift." : "Fake trainer off. Back to the simulated rider."); return; }
-            if (TrainerConnected) { ble.Disconnect(TrainerAddr); TrainerAddr = null; TrainerReady = false; Ride?.DropExternal(); Say("Trainer disconnected. Back to the simulated rider."); return; }
+            if (!ble.Available)
+            {
+                FakeTrainer = FakeHr = FakeClicks = true;
+                Say("Editor: fake trainer, heart rate and Clicks are on. [ and ] press the Clicks.", 6); return;
+            }
             if (!EnsurePermissions()) return;
-            Say("Looking for the trainer. Pedal a few strokes to wake it, and close Zwift or the JetBlack app.", 12);
-            ble.Scan("trainer", Uuids.FTMS + "," + Uuids.CPS, null, -1);
+            ScanStuck = false;
+            if (TrainerAddr == null && trainerPending == null) StartSearch("trainer");
+            if (HrAddr == null && hrPending == null) StartSearch("hr");
+            if (clickAddrs.Count + clickPending.Count < 2) StartSearch("click");
         }
 
-        public void ToggleHr()
+        /// <summary>Panel tap on a row that is not connected: look for that one device again.</summary>
+        public void Retry(string kind)
         {
-            if (!ble.Available) { FakeHr = !FakeHr; if (!FakeHr) Bpm = 0; Say(FakeHr ? "Fake heart rate on (editor)." : "Fake heart rate off."); return; }
-            if (HrAddr != null) { ble.Disconnect(HrAddr); HrAddr = null; Bpm = 0; Say("Heart rate disconnected. Showing simulated HR."); return; }
+            if (!ble.Available)
+            {
+                if (kind == "trainer") FakeTrainer = true; else if (kind == "hr") FakeHr = true; else FakeClicks = true;
+                return;
+            }
             if (!EnsurePermissions()) return;
-            Say("Looking for the heart rate strap. Wear it so it wakes up.", 12);
-            ble.Scan("hr", Uuids.HRS, null, -1);
+            ScanStuck = false;
+            // a device stuck half-way through connecting: let it go and look again
+            if (kind == "trainer") { if (trainerPending != null) { ble.Disconnect(trainerPending); trainerPending = null; } trainerFails = 0; }
+            else if (kind == "hr") { if (hrPending != null) { ble.Disconnect(hrPending); hrPending = null; } hrFails = 0; }
+            else { foreach (var a in clickPending) ble.Disconnect(a); clickPending.Clear(); clickFails = 0; }
+            StartSearch(kind);
         }
 
-        public void ToggleClick()
+        void StartSearch(string kind)
         {
-            if (!ble.Available) { Say("In the editor, press [ for code 40 (easier) and ] for code 10 (harder)."); return; }
-            if (clickAddrs.Count >= 2) { foreach (var a in clickAddrs.ToArray()) ble.Disconnect(a); clickAddrs.Clear(); Say("Both Zwift Clicks disconnected."); return; }
-            if (!EnsurePermissions()) return;
-            Say("Press a button on a Click so it wakes (its light blinks).", 12);
-            ble.Scan("click", null, "Zwift", 0x094a);
+            double end = Time.realtimeSinceStartup + SearchMs / 1000.0;
+            if (kind == "trainer") { if (TrainerAddr != null) return; trainerScan = Dev.Searching; trainerEnd = end; trainerMsg = null; ble.ScanFor(kind, 1, SearchMs); }
+            else if (kind == "hr") { if (HrAddr != null) return; hrScan = Dev.Searching; hrEnd = end; hrMsg = null; ble.ScanFor(kind, 1, SearchMs); }
+            else
+            {
+                int need = 2 - clickAddrs.Count - clickPending.Count; if (need <= 0) return;
+                clickScan = Dev.Searching; clickEnd = end; clickMsg = null; ble.ScanFor("click", need, SearchMs);
+            }
+        }
+
+        /// <summary>Panel: disconnect one device. dev = "trainer", "hr", "clickL" or "clickR".</summary>
+        public void Drop(string dev)
+        {
+            if (dev == "trainer")
+            {
+                if (FakeTrainer) { FakeTrainer = false; Ride?.DropExternal(); return; }
+                ble.ScanFor("trainer", 0, 0); trainerScan = Dev.Off;
+                if (trainerPending != null) { ble.Disconnect(trainerPending); trainerPending = null; }
+                if (TrainerAddr != null) { ble.Disconnect(TrainerAddr); TrainerAddr = null; TrainerReady = false; Ride?.DropExternal(); Say("Trainer disconnected. Back to the simulated rider."); }
+            }
+            else if (dev == "hr")
+            {
+                if (FakeHr) { FakeHr = false; Bpm = 0; return; }
+                ble.ScanFor("hr", 0, 0); hrScan = Dev.Off;
+                if (hrPending != null) { ble.Disconnect(hrPending); hrPending = null; }
+                if (HrAddr != null) { ble.Disconnect(HrAddr); HrAddr = null; Bpm = 0; Say("Heart rate disconnected. Showing simulated HR."); }
+            }
+            else
+            {
+                if (FakeClicks) { FakeClicks = false; return; }
+                string a = ClickFor(dev == "clickL" ? -1 : 1, out _);
+                if (a != null) { ble.Disconnect(a); clickAddrs.Remove(a); clickDown.Remove(a); Say("Zwift Click disconnected.", 4); }
+            }
+        }
+
+        // the old one-button-per-device actions, still used by the editor keys T and H
+        public void ToggleTrainer() { if (TrainerConnected || FakeTrainer) Drop("trainer"); else Retry("trainer"); }
+        public void ToggleHr() { if (HrAddr != null || FakeHr) Drop("hr"); else Retry("hr"); }
+        public void ToggleClick() { if (clickAddrs.Count >= 2) { Drop("clickL"); Drop("clickR"); } else Retry("click"); }
+
+        // ---------------- status rows ----------------
+        public Row TrainerRow()
+        {
+            if (FakeTrainer) return new Row { st = Dev.Live, name = "FAKE TRAINER", detail = "EDITOR" };
+            if (TrainerAddr != null)
+            {
+                var r = new Row { name = TrainerName.ToUpperInvariant() };
+                if (trainerTries > 0) { r.st = Dev.Reconnecting; r.detail = "TRY " + trainerTries + " OF 6"; }
+                else if (TrainerReady) { r.st = Dev.Live; r.detail = "POWER + RESISTANCE"; }
+                else if (TrainerKind == "Power") { r.st = Dev.Live; r.detail = "POWER ONLY"; }
+                else if (trainerNoControl) { r.st = Dev.Live; r.detail = "POWER ONLY · CLOSE ZWIFT, RECONNECT"; }
+                else { r.st = Dev.Connecting; r.detail = "SETTING UP RESISTANCE"; }
+                return r;
+            }
+            if (trainerPending != null) return new Row { st = Dev.Connecting, name = "JETBLACK VICTORY · ZWIFT COG", detail = "FOUND IT" };
+            return new Row { st = trainerScan, name = "JETBLACK VICTORY · ZWIFT COG",
+                detail = !ble.Available ? "EDITOR: TAP FOR A FAKE ONE" : trainerScan == Dev.Searching ? "PEDAL A FEW STROKES TO WAKE IT" : trainerScan == Dev.NotFound ? trainerMsg ?? "PEDAL TO WAKE IT, CLOSE ZWIFT" : "" };
+        }
+
+        public Row HrRow()
+        {
+            if (FakeHr) return new Row { st = Dev.Live, name = "FAKE HEART RATE", detail = "EDITOR" };
+            if (HrAddr != null)
+            {
+                string nm = devName.TryGetValue(HrAddr, out var n) && n != "" ? n.ToUpperInvariant() : "HEART RATE";
+                if (hrTries > 0) return new Row { st = Dev.Reconnecting, name = nm, detail = "TRY " + hrTries + " OF 5" };
+                return new Row { st = Dev.Live, name = nm, detail = HrLive ? Bpm + " BPM" : "WAITING FOR A PULSE" };
+            }
+            if (hrPending != null) return new Row { st = Dev.Connecting, name = "COROS", detail = "FOUND IT" };
+            return new Row { st = hrScan, name = "COROS",
+                detail = !ble.Available ? "EDITOR: TAP FOR A FAKE ONE" : hrScan == Dev.Searching ? "WEAR IT SO IT WAKES UP" : hrScan == Dev.NotFound ? hrMsg ?? "WEAR IT; IS ANOTHER APP HOLDING IT?" : "" };
+        }
+
+        /// <summary>side -1 = left Click (easier), +1 = right Click (harder).</summary>
+        public Row ClickRow(int side)
+        {
+            if (FakeClicks) return new Row { st = Dev.Live, name = "FAKE CLICK", detail = side < 0 ? "EDITOR · [ KEY" : "EDITOR · ] KEY" };
+            string a = ClickFor(side, out bool guess);
+            if (a != null)
+            {
+                string nm = devName.TryGetValue(a, out var n) && n != "" ? n.ToUpperInvariant() : "ZWIFT CLICK";
+                if (clickDown.Contains(a)) return new Row { st = Dev.Reconnecting, name = nm, detail = "PRESS ITS BUTTON TO WAKE IT" };
+                return new Row { st = Dev.Live, name = nm, detail = guess ? "PRESS ITS BUTTON TO CHECK THE SIDE" : side < 0 ? "SHIFTS EASIER" : "SHIFTS HARDER" };
+            }
+            if (clickPending.Count > 0) return new Row { st = Dev.Connecting, name = "ZWIFT CLICK", detail = "FOUND ONE" };
+            return new Row { st = clickScan, name = "ZWIFT CLICK",
+                detail = !ble.Available ? "EDITOR: TAP FOR FAKE CLICKS" : clickScan == Dev.Searching ? "PRESS ITS BUTTON SO IT WAKES" : clickScan == Dev.NotFound ? clickMsg ?? "PRESS ITS BUTTON, CLOSE ZWIFT" : "" };
+        }
+
+        /// <summary>Which connected Click shows on the left or right row. Units whose side is not known yet fill the free rows, left first.</summary>
+        string ClickFor(int side, out bool guess)
+        {
+            string left = null, right = null; bool gl = false, gr = false;
+            foreach (var a in clickAddrs) { clickSide.TryGetValue(a, out int s0); if (s0 < 0 && left == null) left = a; else if (s0 > 0 && right == null) right = a; }
+            foreach (var a in clickAddrs)
+            {
+                if (a == left || a == right) continue;
+                if (left == null) { left = a; gl = true; } else if (right == null) { right = a; gr = true; }
+            }
+            guess = side < 0 ? gl : gr;
+            return side < 0 ? left : right;
+        }
+
+        // The first unit to report an easier press is the left Click, harder = right. Both units of a pair can
+        // report the same press, so a side another unit already has is not learned again.
+        void LearnSide(string unit, int side)
+        {
+            if (clickSide.TryGetValue(unit, out int s0) && s0 != 0) return;
+            foreach (var a in clickAddrs) if (a != unit && clickSide.TryGetValue(a, out int o) && o == side) return;
+            clickSide[unit] = side; PlayerPrefs.SetInt("gch.side." + unit, side);
+            AddLog((side < 0 ? "Left" : "Right") + " Click is " + unit);
         }
 
         public void ShiftOrNudge(int d)
@@ -127,7 +266,7 @@ namespace GCH.Sensors
             foreach (var p in need) if (!UnityEngine.Android.Permission.HasUserAuthorizedPermission(p)) missing.Add(p);
             if (missing.Count > 0)
             {
-                Say("The tablet will ask for Nearby devices. Allow it so the app can find your trainer, strap and Clicks, then tap the button again.", 12);
+                Say("The tablet will ask for Nearby devices. Allow it so the app can find your trainer, strap and Clicks, then tap SEARCH AGAIN.", 12);
                 UnityEngine.Android.Permission.RequestUserPermissions(missing.ToArray());
                 return false;
             }
@@ -137,28 +276,45 @@ namespace GCH.Sensors
         }
 
         // ---------------- BLE events ----------------
-        bool scanStuck;
         public void OnLog(string msg)
         {
             AddLog(msg);
-            if (msg.StartsWith("Scan failed")) scanStuck = true;
+            if (msg.StartsWith("Scan failed") && !ScanStuck) { ScanStuck = true; Say("The tablet's Bluetooth search is stuck. Swipe down, turn Bluetooth off and back on, then tap SEARCH AGAIN in Devices.", 15); }
             // connected to an FTMS machine with no indoor-bike data (a treadmill or rower): drop it and keep looking
             if (TrainerAddr != null && TrainerKind == "FTMS" && !TrainerReady && msg == "no characteristic " + Uuids.IndoorBikeData)
             {
                 string bad = TrainerAddr, nm = TrainerName;
                 ble.Ignore(bad); ble.Disconnect(bad); TrainerAddr = null; pendingOp = -1;
-                Say(nm + " is not a bike trainer. Still looking for yours...", 12);
-                ble.Scan("trainer", Uuids.FTMS + "," + Uuids.CPS, null, -1);
+                AddLog(nm + " is not a bike trainer. Still looking for yours...");
+                StartSearch("trainer"); trainerMsg = "SKIPPED " + nm.ToUpperInvariant() + " (NOT A BIKE)";
             }
         }
-        public void OnFound(string kind, string addr, string name) => Say("Connecting to " + (string.IsNullOrEmpty(name) ? kind : name) + "...", 0);
+        public void OnFound(string kind, string addr, string name)
+        {
+            devName[addr] = name;
+            if (kind == "trainer") { trainerPending = addr; trainerScan = Dev.Off; }
+            else if (kind == "hr") { hrPending = addr; hrScan = Dev.Off; }
+            else { clickPending.Add(addr); if (clickAddrs.Count + clickPending.Count >= 2) clickScan = Dev.Off; }
+            AddLog("Connecting to " + (string.IsNullOrEmpty(name) ? kind : name) + "...");
+        }
+
         public void OnScanDone(string kind, bool found)
         {
             if (found) return;
-            if (scanStuck) { scanStuck = false; Say("The tablet's Bluetooth search is stuck. Swipe down, turn Bluetooth off and back on, then tap the button again.", 15); return; }
-            Say(kind == "trainer" ? "No trainer found. Pedal for a few seconds to wake it, and make sure Zwift or another device is not connected to it."
-              : kind == "hr" ? "No heart rate strap found. Wear it (it wakes on skin contact) and make sure your watch is not holding it."
-              : "No Click found. Press a button on it so it starts advertising, and close Zwift so it is free.", 10);
+            string why = ScanStuck ? "BLUETOOTH STUCK: TURN IT OFF AND ON" : null;
+            if (kind == "trainer" && trainerScan == Dev.Searching) { trainerScan = Dev.NotFound; trainerMsg = why ?? trainerMsg; }
+            else if (kind == "hr" && hrScan == Dev.Searching) { hrScan = Dev.NotFound; hrMsg = why; }
+            else if (kind == "click" && clickScan == Dev.Searching) { clickScan = Dev.NotFound; clickMsg = why; }
+            else return;
+            AddLog("No " + (kind == "hr" ? "heart rate strap" : kind) + " found.");
+            if (!AnySearching && !ScanStuck)
+            {
+                var miss = new List<string>();
+                if (TrainerRow().st == Dev.NotFound) miss.Add("trainer");
+                if (HrRow().st == Dev.NotFound) miss.Add("heart rate");
+                if (ClickRow(-1).st == Dev.NotFound || ClickRow(1).st == Dev.NotFound) miss.Add("Click");
+                if (miss.Count > 0) Say("Not found: " + string.Join(", ", miss) + ". Open DEVICES and tap a row to try again.", 8);
+            }
         }
 
         public void OnConnected(string kind, string addr, string name, string services)
@@ -166,7 +322,9 @@ namespace GCH.Sensors
             services = services.ToLowerInvariant();
             if (kind == "trainer")
             {
+                if (addr == trainerPending) trainerPending = null;
                 TrainerAddr = addr; TrainerName = string.IsNullOrEmpty(name) ? "Trainer" : name; trainerTries = 0; TrainerReady = false; pendingOp = -1; sent = null;
+                trainerFails = 0; trainerNoControl = false; trainerScan = Dev.Off;
                 if (services.Contains(Uuids.FTMS))
                 {
                     TrainerKind = "FTMS";
@@ -184,41 +342,59 @@ namespace GCH.Sensors
             }
             else if (kind == "hr")
             {
-                HrAddr = addr; hrTries = 0;
+                if (addr == hrPending) hrPending = null;
+                HrAddr = addr; hrTries = 0; hrFails = 0; hrScan = Dev.Off; if (!string.IsNullOrEmpty(name)) devName[addr] = name;
                 ble.Subscribe(addr, Uuids.HRS, Uuids.HrMeasurement, false);
                 Say((string.IsNullOrEmpty(name) ? "Heart rate monitor" : name) + " connected. HR is live.");
             }
             else if (kind == "click")
             {
                 string svc = services.Contains(Uuids.ZwiftSvc2) ? Uuids.ZwiftSvc2 : services.Contains(Uuids.ZwiftSvc) ? Uuids.ZwiftSvc : null;
-                if (svc == null) { ble.Disconnect(addr); Say("That does not look like a Zwift Click."); return; }
+                clickPending.Remove(addr);
+                if (svc == null) { ble.Disconnect(addr); ble.Ignore(addr); AddLog("That does not look like a Zwift Click."); StartSearch("click"); return; }
+                bool again = clickDown.Remove(addr);
                 if (!clickAddrs.Contains(addr)) clickAddrs.Add(addr);
+                if (!string.IsNullOrEmpty(name)) devName[addr] = name;
+                if (!clickSide.ContainsKey(addr)) clickSide[addr] = PlayerPrefs.GetInt("gch.side." + addr, 0);
+                clickFails = 0; if (clickAddrs.Count >= 2) clickScan = Dev.Off;
                 clickBits[addr] = -1; clickTries[addr] = 0;
                 ble.Subscribe(addr, svc, Uuids.ZwiftAsync, false);
                 ble.Subscribe(addr, svc, Uuids.ZwiftTx, false);
                 ble.Write(addr, svc, Uuids.ZwiftRx, ZwiftClick.RideOn, true);
-                Say((string.IsNullOrEmpty(name) ? "Zwift Click" : name) + " connected (" + clickAddrs.Count + " of 2)." + (clickAddrs.Count < 2 ? " Tap CLICK again to add the other one." : "") + (TrainerConnected ? "" : " Shifting needs the trainer; until then the Clicks change target power."), 9);
+                if (again) AddLog("Zwift Click back.");
+                else Say((string.IsNullOrEmpty(name) ? "Zwift Click" : name) + " connected (" + clickAddrs.Count + " of 2)." + (TrainerConnected ? "" : " Shifting needs the trainer; until then the Clicks change target power."), 6);
             }
         }
 
         public void OnDisconnected(string kind, string addr, int status)
         {
+            // found it but the connection failed before it finished: free it and look again a couple of times, then give up
+            if (addr == trainerPending || addr == hrPending || clickPending.Contains(addr))
+            {
+                ble.Disconnect(addr);
+                AddLog("Could not connect to the " + kind + " (status " + status + ").");
+                if (addr == trainerPending) { trainerPending = null; if (++trainerFails <= 2) StartSearch("trainer"); else { trainerScan = Dev.NotFound; trainerMsg = "COULD NOT CONNECT. CLOSE ZWIFT?"; } }
+                else if (addr == hrPending) { hrPending = null; if (++hrFails <= 2) StartSearch("hr"); else { hrScan = Dev.NotFound; hrMsg = "COULD NOT CONNECT. IS A WATCH HOLDING IT?"; } }
+                else { clickPending.Remove(addr); if (++clickFails <= 3) StartSearch("click"); else { clickScan = Dev.NotFound; clickMsg = "COULD NOT CONNECT. CLOSE ZWIFT?"; } }
+                return;
+            }
             if (kind == "trainer" && addr == TrainerAddr)
             {
                 TrainerReady = false;
                 if (++trainerTries <= 6) { Say("Lost the trainer. Reconnecting (" + trainerTries + "/6)...", 0); StartCoroutine(Later(1.5f, () => { if (TrainerAddr == addr) ble.Connect(kind, addr); })); }
-                else { TrainerAddr = null; Ride?.DropExternal(); Say("Could not reconnect to the trainer. Back to the simulated rider."); }
+                else { TrainerAddr = null; ble.Disconnect(addr); trainerScan = Dev.NotFound; trainerMsg = "LOST THE CONNECTION"; Ride?.DropExternal(); Say("Could not reconnect to the trainer. Back to the simulated rider."); }
             }
             else if (kind == "hr" && addr == HrAddr)
             {
                 if (++hrTries <= 5) { Say("Lost the heart rate signal. Reconnecting (" + hrTries + "/5)...", 0); StartCoroutine(Later(1.5f, () => { if (HrAddr == addr) ble.Connect(kind, addr); })); }
-                else { HrAddr = null; Bpm = 0; Say("Could not reconnect the strap. Showing simulated HR."); }
+                else { HrAddr = null; Bpm = 0; ble.Disconnect(addr); hrScan = Dev.NotFound; hrMsg = "LOST THE CONNECTION"; Say("Could not reconnect the strap. Showing simulated HR."); }
             }
             else if (kind == "click" && clickAddrs.Contains(addr))
             {
                 clickTries.TryGetValue(addr, out int n);
+                clickDown.Add(addr);
                 if (n < 20) { clickTries[addr] = n + 1; StartCoroutine(Later(1.2f, () => { if (clickAddrs.Contains(addr)) ble.Connect(kind, addr); })); }
-                else { clickAddrs.Remove(addr); Say("Lost a Zwift Click. Press a button to wake it, then tap CLICK again."); }
+                else { clickAddrs.Remove(addr); clickDown.Remove(addr); ble.Disconnect(addr); Say("Lost a Zwift Click. Press its button to wake it, then tap its row in DEVICES."); }
             }
         }
 
@@ -265,7 +441,7 @@ namespace GCH.Sensors
             if (op == 0x00)
             {
                 if (res == 1) CpWrite(Ftms.StartResume);
-                else Say("Power is live, but the trainer would not hand over resistance control (code " + res + "). Close Zwift or other apps and reconnect.", 10);
+                else { trainerNoControl = true; Say("Power is live, but the trainer would not hand over resistance control (code " + res + "). Close Zwift or other apps and reconnect.", 10); }
             }
             else if (op == 0x07)
             {
@@ -296,6 +472,7 @@ namespace GCH.Sensors
         void OnClickBytes(string unit, byte[] d, double now)
         {
             var b = ZwiftClick.Decode(d); if (!b.valid) return;
+            if (b.up != b.down && clickAddrs.Contains(unit)) LearnSide(unit, b.down ? -1 : 1);
             clickBits.TryGetValue(unit, out long prevBits);
             if (b.unknownCode != 0 && prevBits != -1 && b.bits != prevBits) Say("Shifter button not mapped yet (code " + b.unknownCode.ToString("x") + "). Tell Claude this code.", 6);
             clickBits[unit] = b.bits;
