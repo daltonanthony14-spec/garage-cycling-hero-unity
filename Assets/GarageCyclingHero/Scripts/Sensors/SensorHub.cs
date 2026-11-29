@@ -43,6 +43,9 @@ namespace GCH.Sensors
         int pendingOp = -1; double pendingAt; int trainerTries; TrainerMath.Target? sent; double sentAt;
         readonly CyclingPower cps = new CyclingPower();
         public bool GearsOn = true; public double Feel = 1; public int Gear;
+        /// <summary>The trainer applies less force than FTMS asks for (first ride: ~60%). Learned while riding by
+        /// comparing its measured watts with the watts the virtual road needs, and saved for the next ride.</summary>
+        public double AutoGain = 1.5; double lastShiftAt, gainLogAt, gainSavedAt, lastBigChangeAt; double? lastTg;
         // heart rate
         public string HrAddr; public int Bpm; double hrAt; int hrTries;
         // clicks
@@ -86,6 +89,7 @@ namespace GCH.Sensors
             Gear = Mathf.Clamp(PlayerPrefs.GetInt("gch.gear", 5), 0, 11);
             GearsOn = PlayerPrefs.GetInt("gch.gears", 1) == 1;
             Feel = PlayerPrefs.GetFloat("gch.feel", 1);
+            AutoGain = PlayerPrefs.GetFloat("gch.gain", 1.5f);
             Clicks.Swap = PlayerPrefs.GetInt("gch.swap", 0) == 1;
             InvokeRepeating(nameof(TickSecond), 1, 1);
         }
@@ -266,7 +270,7 @@ namespace GCH.Sensors
         {
             int n = Mathf.Clamp(Gear + d, 0, Gears.Length - 1);
             if (n == Gear) { Say(d > 0 ? "Already in the hardest gear (" + GearText + ")." : "Already in the easiest gear (1/" + Gears.Length + ").", 3); return; }
-            Gear = n; PlayerPrefs.SetInt("gch.gear", n); Shifted?.Invoke(); SendSim(true);
+            Gear = n; PlayerPrefs.SetInt("gch.gear", n); lastShiftAt = Time.realtimeSinceStartup; Shifted?.Invoke(); SendSim(true);
         }
 
         public void SetSwap(bool on) { Clicks.Swap = on; PlayerPrefs.SetInt("gch.swap", on ? 1 : 0); }
@@ -468,9 +472,52 @@ namespace GCH.Sensors
             else if (res != 1) AddLog("trainer refused op 0x" + op.ToString("x") + " (code " + res + ")");
         }
 
-        void TickSecond() => SendSim(false);
+        void TickSecond() { LearnGain(); RideLog(); SendSim(false); }
 
-        public TrainerMath.Target CurrentTarget() => TrainerMath.SimTarget(Ride, Feel, GearsActive, Gears, Gear, Circ, TrainerKph, TrainerCad);
+        // Nudge AutoGain so the trainer's measured watts match the virtual road's watts. Only steady riding counts:
+        // pedalling, no shift in the last 6 s, no big jump in the trainer target in the last 4 s, target not at its limit.
+        void LearnGain()
+        {
+            if (Ride == null || !TrainerReady || !GearsActive || FakeTrainer || Ride.paused) return;
+            double now = Time.realtimeSinceStartup;
+            var t = CurrentTarget();
+            if (lastTg.HasValue && Math.Abs(t.grade - lastTg.Value) > 0.01) lastBigChangeAt = now;
+            lastTg = t.grade;
+            if (now - trainerAt > 2 || (TrainerCad ?? 0) < 50 || now - lastShiftAt < 6 || now - lastBigChangeAt < 4) return;
+            if (t.grade > 0.24 || t.grade < -0.09 || t.watts < 80 || (TrainerW ?? 0) < 30) return;
+            double r = GchMath.Clamp(t.watts / TrainerW.Value, 0.5, 2.0);
+            AutoGain = GchMath.Clamp(AutoGain * Math.Pow(r, 0.02), 0.8, 3.0);   // ~50 s to settle
+            if (now - gainSavedAt > 20) { PlayerPrefs.SetFloat("gch.gain", (float)AutoGain); PlayerPrefs.Save(); gainSavedAt = now; }
+            if (now - gainLogAt > 30) { AddLog($"trainer feel x{AutoGain:0.00}  ({TrainerW:0} W, road needs {t.watts:0} W)"); gainLogAt = now; }
+        }
+
+        // One line a second to <app files>/rides/ride-<date>.csv, so a ride can be read back over USB.
+        System.IO.StreamWriter rideLog;
+        void RideLog()
+        {
+            if (Ride == null || !(TrainerConnected || FakeTrainer) || Ride.paused) return;
+            try
+            {
+                if (rideLog == null)
+                {
+                    string dir = System.IO.Path.Combine(Application.persistentDataPath, "rides");
+                    System.IO.Directory.CreateDirectory(dir);
+                    string path = System.IO.Path.Combine(dir, "ride-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".csv");
+                    rideLog = new System.IO.StreamWriter(path) { AutoFlush = true };
+                    rideLog.WriteLine("time,dist_m,road_pct,gear,cadence,trainer_w,expect_w,trainer_pct,gain,hr,kph,shift_age_s");
+                    Debug.Log("GCH ride log: " + path);
+                }
+                var t = CurrentTarget(); double now = Time.realtimeSinceStartup;
+                var ci = System.Globalization.CultureInfo.InvariantCulture;
+                rideLog.WriteLine(string.Format(ci, "{0:HH:mm:ss},{1:0},{2:0.0},{3},{4:0},{5:0},{6:0},{7:0.0},{8:0.000},{9},{10:0.0},{11:0}",
+                    DateTime.Now, Ride.s, Ride.grade * 100, Gear + 1, TrainerCad ?? 0, TrainerW ?? 0, t.watts, t.grade * 100, AutoGain, HrLive ? Bpm : 0, Ride.v * 3.6, now - lastShiftAt));
+            }
+            catch (Exception e) { Debug.LogWarning("GCH ride log: " + e.Message); rideLog = null; }
+        }
+
+        void OnDestroy() { rideLog?.Dispose(); rideLog = null; }
+
+        public TrainerMath.Target CurrentTarget() => TrainerMath.SimTarget(Ride, Feel, GearsActive, Gears, Gear, Circ, TrainerKph, TrainerCad, AutoGain);
 
         void SendSim(bool force)
         {

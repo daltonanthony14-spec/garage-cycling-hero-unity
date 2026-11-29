@@ -194,7 +194,7 @@ namespace GCH.Sensors
         /// <summary>Rolling resistance we tell the trainer to use; the rest of the road goes into the grade.</summary>
         public const double TrainerCrr = 0.004;
 
-        public static Target SimTarget(RidePhysics sim, double feel, bool gearsOn, double[] gears, int gear, double circ, double? trainerKph, double? trainerCad)
+        public static Target SimTarget(RidePhysics sim, double feel, bool gearsOn, double[] gears, int gear, double circ, double? trainerKph, double? trainerCad, double gain = 1)
         {
             double m = sim.TotalKg, g = 9.81;
             double crr = Math.Min(sim.Crr, 0.0254), cw = Math.Min(sim.WindCoeff, 2.54);
@@ -216,7 +216,7 @@ namespace GCH.Sensors
                 double cadHz = trainerCad.HasValue && trainerCad.Value > 15 ? trainerCad.Value / 60 : 0;
                 double v = cadHz > 0 ? cadHz * R * circ : Math.Max(0, sim.v);
                 double F = m * g * (road + sim.Crr) + sim.WindCoeff * v * v;
-                double Ft = F * R / TrainerRatio;
+                double Ft = F * R / TrainerRatio * gain;   // gain: the trainer's own correction, learned on the ride (SensorHub.AutoGain)
                 double tg = Ft / (TrainerAssumedKg * g) - TrainerCrr;
                 return new Target { grade = GchMath.Clamp(tg, -0.10, 0.25), crr = TrainerCrr, cw = 0, watts = Math.Max(0, F * v) };
             }
