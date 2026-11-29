@@ -9,7 +9,7 @@ namespace GCH
 {
     public sealed class DynamicRes : MonoBehaviour
     {
-        public float Min = 0.55f, Max = 0.85f;
+        public float Min = 0.75f, Max = 0.9f;   // Tony prefers a sharp picture over a locked 90: smooth enough is fine
         public bool Locked;                 // the benchmark sets scales itself
         UniversalRenderPipelineAsset urp;
         readonly FrameTiming[] ft = new FrameTiming[1];
