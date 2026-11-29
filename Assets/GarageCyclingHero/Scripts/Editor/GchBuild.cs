@@ -29,6 +29,7 @@ namespace GCH.EditorTools
             PlayerSettings.allowedAutorotateToPortrait = false;
             PlayerSettings.allowedAutorotateToPortraitUpsideDown = false;
             EditorUserBuildSettings.buildAppBundle = false;
+            PlayerSettings.enableFrameTimingStats = true;   // CPU/GPU ms in the HUD's FPS line
 
             Directory.CreateDirectory(Path.GetDirectoryName(ApkPath));
             var opts = new BuildPlayerOptions

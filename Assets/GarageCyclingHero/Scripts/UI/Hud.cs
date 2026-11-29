@@ -56,7 +56,7 @@ namespace GCH
             src = Label(sp.rectTransform, "SIM RIDER", 15, Dim, new Vector2(16, -114), new Vector2(230, 24), TextAnchor.UpperLeft);
 
             // frame-rate readout under the speed panel (tablet performance check)
-            fps = Label(root, "", 15, Dim, new Vector2(-24, -177), new Vector2(250, 20), TextAnchor.UpperRight, FontStyle.Normal, new Vector2(1, 1)); AddShadow(fps);
+            fps = Label(root, "", 15, Dim, new Vector2(-24, -177), new Vector2(420, 20), TextAnchor.UpperRight, FontStyle.Normal, new Vector2(1, 1)); AddShadow(fps);
 
             // top centre: rep line + notes
             rep = Label(root, "", 22, Ink, new Vector2(0, -26), new Vector2(760, 34), TextAnchor.UpperCenter, FontStyle.Bold, new Vector2(0.5f, 1));
@@ -138,7 +138,7 @@ namespace GCH
         static Color GradeColor(double g) => g < -0.02 ? new Color(0.50f, 0.66f, 0.79f) : g < 0.02 ? new Color(0.66f, 0.72f, 0.64f) : g < 0.05 ? new Color(0.89f, 0.78f, 0.40f) : g < 0.08 ? new Color(0.90f, 0.58f, 0.32f) : new Color(0.88f, 0.35f, 0.31f);
         public static string Clock(double t) { int s = (int)t, h = s / 3600, m = s / 60 % 60; s %= 60; return h > 0 ? $"{h}:{m:00}:{s:00}" : $"{m}:{s:00}"; }
 
-        float lastUpdate, fpsStart, fpsWorst; int fpsFrames;
+        float lastUpdate, fpsStart, fpsWorst; int fpsFrames; readonly FrameTiming[] ft = new FrameTiming[1];
         void Update()
         {
             if (Ctl == null || Ctl.Ride == null) return;
@@ -146,7 +146,7 @@ namespace GCH
             if (Time.unscaledTime > bannerUntil) banner.text = "";
             if (fadeA > 0) { fadeA = Mathf.Max(0, fadeA - Time.unscaledDeltaTime / 1.4f); fade.color = new Color(0, 0, 0, fadeA); }
             fpsFrames++; fpsWorst = Mathf.Max(fpsWorst, Time.unscaledDeltaTime);
-            if (Time.unscaledTime - fpsStart >= 1f) { float span = Time.unscaledTime - fpsStart; fps.text = $"{fpsFrames / span:0} FPS   SLOWEST {fpsWorst * 1000:0} MS"; fpsFrames = 0; fpsWorst = 0; fpsStart = Time.unscaledTime; }
+            if (Time.unscaledTime - fpsStart >= 1f) { float span = Time.unscaledTime - fpsStart; FrameTimingManager.CaptureFrameTimings(); string work = FrameTimingManager.GetLatestTimings(1, ft) > 0 ? $"   CPU {ft[0].cpuMainThreadFrameTime:0} GPU {ft[0].gpuFrameTime:0}" : ""; fps.text = $"{fpsFrames / span:0} FPS   SLOWEST {fpsWorst * 1000:0} MS{work}"; fpsFrames = 0; fpsWorst = 0; fpsStart = Time.unscaledTime; }
             var r = grain.uvRect; grain.uvRect = new Rect(UnityEngine.Random.value, UnityEngine.Random.value, Screen.width / 256f, Screen.height / 256f);
             if (Time.unscaledTime - lastUpdate < 0.1f) return;   // 10 Hz text refresh is plenty and saves the tablet's CPU
             lastUpdate = Time.unscaledTime;
@@ -157,18 +157,18 @@ namespace GCH
             int zi = 0; double ratio = P / R.Set.Ftp; while (zi < 5 && ratio >= ZoneTop[zi]) zi++;
             zone.text = "Z" + (zi + 1); zone.color = ZoneCol[zi]; zoneBar.color = ZoneCol[zi];
             zoneBar.rectTransform.sizeDelta = new Vector2(0, 5); zoneBar.rectTransform.anchorMax = new Vector2(Mathf.Clamp01((float)(P / (R.Set.Ftp * 1.5))), 0);
-            powerSub.text = S.GearsActive ? "GEAR " + S.GearText + (S.TrainerReady ? "  Â·  TRAINER" : "") : R.live ? "TRAINER POWER" : R.auto ? "AUTO RIDER  Â·  - / + TO TAKE OVER" : "TARGET " + Math.Round(R.target) + " W";
+            powerSub.text = S.GearsActive ? "GEAR " + S.GearText + (S.TrainerReady ? "  ·  TRAINER" : "") : R.live ? "TRAINER POWER" : R.auto ? "AUTO RIDER  ·  - / + TO TAKE OVER" : "TARGET " + Math.Round(R.target) + " W";
             speed.text = (imp ? R.v * 2.2369363 : R.v * 3.6).ToString("0.0"); speedU.text = imp ? "MPH" : "KM/H";
             src.text = R.live ? (S.FakeTrainer ? "FAKE TRAINER" : S.TrainerName.ToUpperInvariant()) : "SIM RIDER";
             double gg = R.grade * 100; grade.text = (gg >= 0 ? "+" : "") + gg.ToString("0.0") + "%"; gradeChip.color = GradeColor(R.grade);
-            surface.text = R.Track.SurfaceName(R.s) + (R.braking ? "  Â·  BRAKING" : "");
+            surface.text = R.Track.SurfaceName(R.s) + (R.braking ? "  ·  BRAKING" : "");
             if (R.Set.ClimbReps)
             {
                 double left = Math.Max(0, R.Track.ClimbEnd - R.s);
                 summit.text = "SUMMIT IN " + (imp ? (left / 1609.344).ToString("0.00") + " MI" : (left / 1000).ToString("0.00") + " KM");
                 rep.text = $"REP {R.RepN}   {Clock(R.time - R.RepStart)}" + (R.RepBest > 0 ? $"   BEST {Clock(R.RepBest)}" : "") + (R.RepSkip ? "   (JUMPED, NOT TIMED)" : "");
             }
-            else { summit.text = "FULL LOOP Â· " + (imp ? (R.s / 1609.344).ToString("0.00") + " / " + (R.Track.L / 1609.344).ToString("0.00") + " MI" : (R.s / 1000).ToString("0.00") + " / " + (R.Track.L / 1000).ToString("0.00") + " KM"); rep.text = ""; }
+            else { summit.text = "FULL LOOP · " + (imp ? (R.s / 1609.344).ToString("0.00") + " / " + (R.Track.L / 1609.344).ToString("0.00") + " MI" : (R.s / 1000).ToString("0.00") + " / " + (R.Track.L / 1000).ToString("0.00") + " KM"); rep.text = ""; }
             int bpm = S.HrLive ? S.Bpm : (int)Math.Round(R.hr); hr.text = bpm + (S.HrLive ? "" : "<size=16> SIM</size>");
             cad.text = R.cad < 5 ? "0" : Math.Round(R.cad).ToString();
             dist.text = "DIST   " + (imp ? (R.dist / 1609.344).ToString("0.00") + " MI" : (R.dist / 1000).ToString("0.00") + " KM");

@@ -21,7 +21,13 @@ namespace GCH
 
         void Awake()
         {
-            Application.targetFrameRate = 60;
+            // Aim for the screen's own refresh rate. The Lenovo panel is 90 Hz only, and asking for 60 there
+            // makes Android pace the app at 45 (half of 90), because 60 doesn't divide 90.
+            // currentResolution can already report the throttled 45, so take the fastest mode the panel offers.
+            int hz = Mathf.RoundToInt((float)Screen.currentResolution.refreshRateRatio.value);
+            foreach (var res in Screen.resolutions) hz = Mathf.Max(hz, Mathf.RoundToInt((float)res.refreshRateRatio.value));
+            Application.targetFrameRate = hz >= 50 ? hz : 60;
+            Debug.Log($"GCH: target frame rate {Application.targetFrameRate} (current {Screen.currentResolution.refreshRateRatio.value:0.#} Hz, {Screen.resolutions.Length} modes)");
             if (Application.isMobilePlatform) { QualitySettings.vSyncCount = 0; Screen.sleepTimeout = SleepTimeout.NeverSleep; }
             string gfx = PlayerPrefs.GetString("gch.gfx", Application.isMobilePlatform ? "tablet" : "high");
             Tablet = gfx == "tablet";
