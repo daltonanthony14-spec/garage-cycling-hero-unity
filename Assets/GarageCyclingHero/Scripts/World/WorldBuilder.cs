@@ -155,6 +155,8 @@ namespace GCH
                     return mk.ToMesh("terrain");
                 }
                 var near = MakeGO($"chunk {ci}_{cj}", Chunk(stepI), TerrainMat, parent);
+                // chunks the road runs through keep full detail: a 16 m copy can't follow the road cut and covered the road
+                if (minD < 40) continue;
                 var far = MakeGO("coarse", Chunk(4), TerrainMat, near.transform);
                 var lod = near.AddComponent<LODGroup>();
                 lod.SetLODs(new[] { new LOD(tablet ? 1.0f : 0.55f, new Renderer[] { near.GetComponent<MeshRenderer>() }), new LOD(0f, new Renderer[] { far.GetComponent<MeshRenderer>() }) });
@@ -223,8 +225,10 @@ namespace GCH
         {
             double L = tr.L, roadEnd = tr.ClimbEnd + 40;
             Ribbon("Gravel forest road (climb)", 0, roadEnd, Track.ForestRoadHalfWidth, 12, RoadMat, true);
-            Ribbon("Gravel forest road (approach)", L - 560, L + 0.01, Track.ForestRoadHalfWidth, 12, RoadMat, true);
-            Ribbon("Singletrack (descent)", roadEnd - 6, L - 556, 0.8, 8, TrailMat, false);
+            // The loop's last ~500 m comes back down the same forest road as the start of the climb (GPS within ~1 m),
+            // so it gets no road of its own: a second gravel ribbon there overlapped the first one around 0.3 mi.
+            // The singletrack runs on until it meets the road edge.
+            Ribbon("Singletrack (descent)", roadEnd - 6, tr.RejoinS, 0.8, 8, TrailMat, false);
         }
 
         void Ribbon(string name, double s0, double s1, double hw, double tile, Material mat, bool road)

@@ -12,7 +12,7 @@ namespace GCH.EditorTools
     {
         public static readonly (double s, string name)[] Spots =
         {
-            (180, "km0.18-gravel-road"), (520, "km0.52-curve-sign"), (1780, "km1.78-alder-corridor"),
+            (180, "km0.18-gravel-road"), (470, "km0.47-loop-rejoin"), (497, "km0.50-junction"), (512, "km0.51-junction"), (520, "km0.52-curve-sign"), (1780, "km1.78-alder-corridor"),
             (2300, "km2.3-low-sun"), (2930, "km2.93-clearcut-powerline"), (4130, "km4.13-two-track"), (5300, "km5.3-red-rock"),
         };
 

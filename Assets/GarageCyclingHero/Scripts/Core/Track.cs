@@ -140,7 +140,8 @@ namespace GCH
             return new Surface { crr = TCRR[k], rough = TRUF[k], grip = TGRIP[k] };
         }
 
-        public bool OnForestRoad(double s) { s = WrapS(s); return s <= ClimbEnd + 40 || s >= L - 560; }
+        public const double LoopRejoin = 500;   // the descent singletrack meets the forest road this far before the loop's end
+        public bool OnForestRoad(double s) { s = WrapS(s); return s <= ClimbEnd + 40 || s >= L - LoopRejoin; }
         public bool InClearcut(double s) { s = WrapS(s); return s >= Clearcut[0] && s <= Clearcut[1]; }
 
         public string SurfaceName(double s)
@@ -169,10 +170,29 @@ namespace GCH
         readonly Dictionary<int, List<int>> roadGrid = new Dictionary<int, List<int>>();
         static int RKey(int ix, int iz) => (ix + HOFF) * 1000 + (iz + HOFF);
 
+        /// <summary>Where the descent singletrack reaches the edge of the climb road near the start (found from the GPS).</summary>
+        public double RejoinS { get; private set; }
+
+        void FindRejoin()
+        {
+            RejoinS = L - LoopRejoin;
+            int kMax = (int)(700 / DS);
+            for (int i = (int)((L - LoopRejoin - 150) / DS); i < NT; i++)
+            {
+                double best = 1e9;
+                for (int k = 0; k < kMax; k++) best = Math.Min(best, (TX[i] - TX[k]) * (TX[i] - TX[k]) + (TZ[i] - TZ[k]) * (TZ[i] - TZ[k]));
+                if (best < ForestRoadHalfWidth * ForestRoadHalfWidth) { RejoinS = i * DS; return; }
+            }
+        }
+
         void BuildRoadGrid()
         {
+            FindRejoin();
             for (int i = 0; i < NT; i++)
             {
+                // the loop's last stretch lies on the start of the climb road (within ~1 m but up to ~1 m higher or lower);
+                // leave it out so terrain, verge and trees follow one road there instead of two
+                if (i * DS > RejoinS) continue;
                 int j = (i + 1) % NT;
                 int x0 = (int)Math.Floor(Math.Min(TX[i], TX[j]) / CELL), x1 = (int)Math.Floor(Math.Max(TX[i], TX[j]) / CELL);
                 int z0 = (int)Math.Floor(Math.Min(TZ[i], TZ[j]) / CELL), z1 = (int)Math.Floor(Math.Max(TZ[i], TZ[j]) / CELL);
@@ -191,7 +211,7 @@ namespace GCH
             qh = 0; qs = 0;
             if (Math.Abs(x) > RQ_X || Math.Abs(z) > RQ_Z) return 1e9;
             int cx = (int)Math.Floor(x / CELL), cz = (int)Math.Floor(z / CELL);
-            double best = 1e18;
+            double best = 1e18, bestKey = 1e18;
             for (int a = -1; a <= 1; a++) for (int b = -1; b <= 1; b++)
             {
                 if (!roadGrid.TryGetValue(RKey(cx + a, cz + b), out var arr)) continue;
@@ -201,7 +221,10 @@ namespace GCH
                     double ex = TX[j] - TX[i], ez = TZ[j] - TZ[i], px = x - TX[i], pz = z - TZ[i];
                     double t = GchMath.Clamp((px * ex + pz * ez) / (ex * ex + ez * ez), 0, 1);
                     double ddx = px - ex * t, ddz = pz - ez * t, d2 = ddx * ddx + ddz * ddz;
-                    if (d2 < best) { best = d2; qh = GchMath.Lerp(TH[i], TH[j], t); qs = (i + t) * DS; }
+                    // where the singletrack runs right beside the forest road (the junction near 0.3 mi) the road wins,
+                    // otherwise the trail's slightly different height lifted the ground over the road
+                    double key = Math.Sqrt(d2) + (OnForestRoad(i * DS) ? 0 : 3.5);
+                    if (key < bestKey) { bestKey = key; best = d2; qh = GchMath.Lerp(TH[i], TH[j], t); qs = (i + t) * DS; }
                 }
             }
             return best < 1e18 ? Math.Sqrt(best) : 1e9;

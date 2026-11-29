@@ -64,7 +64,7 @@ namespace GCH
             if (cam.GetComponent<AudioListener>() == null) cam.gameObject.AddComponent<AudioListener>();
             Audio = cam.GetComponent<RideAudio>(); if (Audio == null) Audio = cam.gameObject.AddComponent<RideAudio>();
 
-            Sensors = gameObject.AddComponent<Sensors.SensorHub>(); Sensors.Ride = Ride;
+            Sensors = GCH.Sensors.SensorHub.Get(Ride);   // survives the scene reload, so devices stay connected
             Hud = gameObject.AddComponent<Hud>(); Hud.Ctl = this; Hud.Build();
             Sensors.Note += (m, s) => Hud.Note(m, s);
             Sensors.Shifted += () => Audio.Tick();

@@ -21,6 +21,21 @@ namespace GCH.Sensors
 
         readonly BleBackend ble = new BleBackend();
 
+        /// <summary>One hub for the whole app run. It lives outside the ride scene, so reloading the scene
+        /// (TABLET GFX / HIGH GFX) keeps the trainer, Clicks and heart rate connected.</summary>
+        public static SensorHub Instance { get; private set; }
+        public static SensorHub Get(RidePhysics ride)
+        {
+            if (Instance == null)
+            {
+                var go = new GameObject("Sensors");
+                if (Application.isPlaying) DontDestroyOnLoad(go);
+                Instance = go.AddComponent<SensorHub>();
+            }
+            Instance.Ride = ride; Instance.Note = null; Instance.Shifted = null;   // the old scene's HUD and sound are gone
+            return Instance;
+        }
+
         // trainer
         public string TrainerAddr, TrainerName = "", TrainerKind = "";
         public bool TrainerReady, SimOk, ResOk; int resMax = 100;
@@ -464,7 +479,7 @@ namespace GCH.Sensors
             if (!force && sent.HasValue && Math.Abs(t.grade - sent.Value.grade) < 0.002 && now - sentAt < 5) return;
             if (SimOk) CpWrite(Ftms.SimParams(t.grade, t.crr, t.cw));
             else if (ResOk) CpWrite(Ftms.Resistance((int)GchMath.Clamp(Math.Round((0.2 + t.grade * 4) * resMax), 0, resMax)));
-            if (force) AddLog($"gear {GearText}  road {Ride.grade * 100:0.0}%  trainer set to {t.grade * 100:0.0}%  cad {TrainerCad ?? 0:0}  {TrainerW ?? 0:0} W");
+            if (force) AddLog($"gear {GearText}  road {Ride.grade * 100:0.0}%  trainer {t.grade * 100:0.0}%  cad {TrainerCad ?? 0:0}  {TrainerW ?? 0:0} W (expect {t.watts:0})");
             sent = t; sentAt = now;
         }
 

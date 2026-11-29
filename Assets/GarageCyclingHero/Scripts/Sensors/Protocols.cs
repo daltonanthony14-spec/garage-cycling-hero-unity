@@ -190,7 +190,9 @@ namespace GCH.Sensors
         public static double TrainerRatio = 42.0 / 14.0, TrainerAssumedKg = 80;
         static double[] Ratios(int ring, int[] cogs) { var r = new double[cogs.Length]; for (int i = 0; i < r.Length; i++) r[i] = ring / (double)cogs[i]; return r; }
 
-        public struct Target { public double grade, crr, cw; }
+        public struct Target { public double grade, crr, cw, watts; }
+        /// <summary>Rolling resistance we tell the trainer to use; the rest of the road goes into the grade.</summary>
+        public const double TrainerCrr = 0.004;
 
         public static Target SimTarget(RidePhysics sim, double feel, bool gearsOn, double[] gears, int gear, double circ, double? trainerKph, double? trainerCad)
         {
@@ -201,13 +203,24 @@ namespace GCH.Sensors
             road += sim.Crr - crr;                                          // dirt rolls slower than FTMS can express
             if (gearsOn)
             {
-                // Virtual gears by ratio (like Zwift's Cog shifting): the trainer's flywheel always turns at the bike's
-                // real gear on the trainer (chainring / 14T Cog), so a virtual gear k times bigger needs k times the
-                // force at the same cadence. This ignores the trainer's reported speed, which made shifting unreliable.
-                // The trainer also does not know our rider + bike weight (FTMS has no weight field), so assume its default.
-                double k = gears[gear] / TrainerRatio * (m / TrainerAssumedKg);
-                road = (road + crr) * k - crr;
-            }            return new Target { grade = GchMath.Clamp(road, -0.10, 0.25), crr = crr, cw = cw };
+                // Virtual gears (like Zwift's Cog shifting). The real bike on the trainer is always 42T x 14T Cog.
+                // 1. Work out the force at the virtual tyre: hill + rolling + air, with the air at the speed the
+                //    virtual gear gives at this cadence. (Before, only hill + rolling were scaled by the gear and
+                //    the trainer added its own air drag at the 42x14 speed, so the gear barely mattered on flat or
+                //    gentle roads and the top gears all felt alike.)
+                // 2. Same crank torque on the trainer: crank torque = tyre force x gear ratio, so the trainer needs
+                //    force x (virtual ratio / 3.0).
+                // 3. Hand that force to the trainer as a pure grade (no air drag, small rolling), so it applies it
+                //    at any flywheel speed. FTMS has no weight field; the trainer assumes ~80 kg.
+                double R = gears[gear];
+                double cadHz = trainerCad.HasValue && trainerCad.Value > 15 ? trainerCad.Value / 60 : 0;
+                double v = cadHz > 0 ? cadHz * R * circ : Math.Max(0, sim.v);
+                double F = m * g * (road + sim.Crr) + sim.WindCoeff * v * v;
+                double Ft = F * R / TrainerRatio;
+                double tg = Ft / (TrainerAssumedKg * g) - TrainerCrr;
+                return new Target { grade = GchMath.Clamp(tg, -0.10, 0.25), crr = TrainerCrr, cw = 0, watts = Math.Max(0, F * v) };
+            }
+            return new Target { grade = GchMath.Clamp(road, -0.10, 0.25), crr = crr, cw = cw };
         }
     }
 }
