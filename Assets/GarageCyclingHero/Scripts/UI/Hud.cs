@@ -11,7 +11,7 @@ namespace GCH
     public sealed class Hud : MonoBehaviour
     {
         public RideController Ctl;
-        Font font; Text power, powerSub, zone, speed, speedU, grade, surface, summit, hr, cad, dist, gain, time, rep, note, banner, src, fps;
+        Font font; Text power, powerSub, zone, speed, speedU, grade, surface, summit, hr, cad, dist, gain, time, rep, note, banner, src, fps, bleLog;
         Image zoneBar, fade; RawImage grain; Image gradeChip;
         readonly Dictionary<string, Text> btnText = new Dictionary<string, Text>();
         float noteUntil, bannerUntil, fadeA;
@@ -57,6 +57,8 @@ namespace GCH
 
             // frame-rate readout under the speed panel (tablet performance check)
             fps = Label(root, "", 15, Dim, new Vector2(-24, -177), new Vector2(420, 20), TextAnchor.UpperRight, FontStyle.Normal, new Vector2(1, 1)); AddShadow(fps);
+            // last few Bluetooth messages, so a failed connection can be read off the screen
+            bleLog = Label(root, "", 14, Dim, new Vector2(24, -184), new Vector2(760, 110), TextAnchor.UpperLeft); AddShadow(bleLog);
 
             // top centre: rep line + notes
             rep = Label(root, "", 22, Ink, new Vector2(0, -26), new Vector2(760, 34), TextAnchor.UpperCenter, FontStyle.Bold, new Vector2(0.5f, 1));
@@ -174,6 +176,7 @@ namespace GCH
             dist.text = "DIST   " + (imp ? (R.dist / 1609.344).ToString("0.00") + " MI" : (R.dist / 1000).ToString("0.00") + " KM");
             gain.text = "CLIMB  " + (imp ? Math.Round(R.gain * 3.28084) + " FT" : Math.Round(R.gain) + " M");
             time.text = "TIME   " + Clock(R.time);
+            { var L = S.Log; var sb = new System.Text.StringBuilder(); for (int i = Math.Max(0, L.Count - 6); i < L.Count; i++) sb.AppendLine(L[i]); bleLog.text = sb.ToString(); }
             btnText["TRAINER"].text = S.TrainerConnected ? (S.TrainerReady ? "TRAINER ON" : "TRAINER...") : S.FakeTrainer ? "FAKE TRNR" : "TRAINER";
             btnText["HR"].text = S.HrLive ? "HR ON" : S.FakeHr ? "FAKE HR" : "HR";
             btnText["CLICK"].text = S.ClickCount > 0 ? "CLICK " + S.ClickCount + "/2" : "CLICK";

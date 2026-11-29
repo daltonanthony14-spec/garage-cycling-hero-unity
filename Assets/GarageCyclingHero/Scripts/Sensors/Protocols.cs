@@ -102,7 +102,7 @@ namespace GCH.Sensors
     /// </summary>
     public static class ZwiftClick
     {
-        public const int Up = 0x0002 | 0x0010 | 0x0200 | 0x2000;
+        public const int Up = 0x0002 | 0x0010 | 0x0200 | 0x1000 | 0x2000;   // 0x1000: Tony's right Click v2 (seen on the tablet)
         public const int Down = 0x0008 | 0x0040 | 0x0020 | 0x0100 | 0x0400 | 0x4000;
         public static readonly byte[] RideOn = System.Text.Encoding.ASCII.GetBytes("RideOn");
 
@@ -182,10 +182,12 @@ namespace GCH.Sensors
     /// <summary>Virtual gears and the FTMS resistance target (simTarget in the browser app).</summary>
     public static class TrainerMath
     {
-        // real drivetrains: Sentinel 1x12 30T x 10-51 (27.5x2.4 rear), Ari Shafer 1x11 40T x 11-50 (700x50c)
-        public static readonly double[] GearsMtb = Ratios(30, new[] { 51, 45, 39, 33, 28, 24, 21, 18, 16, 14, 12, 10 });
+        // real drivetrains: Sentinel 1x12 30T x 11-51 (27.5x2.4 rear), Ari Shafer 1x11 40T x 11-50 (700x50c)
+        public static readonly double[] GearsMtb = Ratios(30, new[] { 51, 45, 39, 33, 28, 24, 21, 18, 16, 14, 13, 11 });
         public static readonly double[] GearsGravel = Ratios(40, new[] { 50, 42, 36, 32, 28, 24, 21, 18, 15, 13, 11 });
         public const double CircMtb = 2.18, CircGravel = 2.23;
+        // the real drivetrain on the trainer: 42T chainring on the 14T Zwift Cog; the trainer's assumed rider + bike kg
+        public static double TrainerRatio = 42.0 / 14.0, TrainerAssumedKg = 80;
         static double[] Ratios(int ring, int[] cogs) { var r = new double[cogs.Length]; for (int i = 0; i < r.Length; i++) r[i] = ring / (double)cogs[i]; return r; }
 
         public struct Target { public double grade, crr, cw; }
@@ -197,16 +199,15 @@ namespace GCH.Sensors
             if (sim.paused) return new Target { grade = 0, crr = 0.004, cw = cw };
             double road = sim.grade >= 0 ? sim.grade * feel : sim.grade;   // "trainer feel" softens climbs only
             road += sim.Crr - crr;                                          // dirt rolls slower than FTMS can express
-            double vt = (trainerKph ?? 0) / 3.6, c = trainerCad ?? 0;
-            if (gearsOn && vt > 1 && c > 15)
+            if (gearsOn)
             {
-                double vv = c / 60 * gears[gear] * circ;
-                double Froad = m * g * (road + crr) + 0.5 * RidePhysics.Rho * sim.CdA * vv * vv;
-                double Ft = Froad * vv / vt;
-                road = (Ft - m * g * crr - cw * vt * vt) / (m * g);
-            }
-            else if (gearsOn) road += (gears[gear] / gears[gears.Length / 2] - 1) * 0.03;   // not pedalling yet
-            return new Target { grade = GchMath.Clamp(road, -0.10, 0.25), crr = crr, cw = cw };
+                // Virtual gears by ratio (like Zwift's Cog shifting): the trainer's flywheel always turns at the bike's
+                // real gear on the trainer (chainring / 14T Cog), so a virtual gear k times bigger needs k times the
+                // force at the same cadence. This ignores the trainer's reported speed, which made shifting unreliable.
+                // The trainer also does not know our rider + bike weight (FTMS has no weight field), so assume its default.
+                double k = gears[gear] / TrainerRatio * (m / TrainerAssumedKg);
+                road = (road + crr) * k - crr;
+            }            return new Target { grade = GchMath.Clamp(road, -0.10, 0.25), crr = crr, cw = cw };
         }
     }
 }

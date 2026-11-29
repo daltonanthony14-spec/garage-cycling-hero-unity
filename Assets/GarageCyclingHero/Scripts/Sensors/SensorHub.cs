@@ -57,7 +57,7 @@ namespace GCH.Sensors
         }
 
         void Say(string m, float s = 6) { Note?.Invoke(m, s); AddLog(m); }
-        void AddLog(string m) { Log.Add(DateTime.Now.ToString("HH:mm:ss ") + m); if (Log.Count > 60) Log.RemoveAt(0); }
+        void AddLog(string m) { Debug.Log("GCH BLE: " + m); Log.Add(DateTime.Now.ToString("HH:mm:ss ") + m); if (Log.Count > 60) Log.RemoveAt(0); }
 
         void Update()
         {
@@ -110,7 +110,8 @@ namespace GCH.Sensors
 
         void Shift(int d)
         {
-            int n = Mathf.Clamp(Gear + d, 0, Gears.Length - 1); if (n == Gear) return;
+            int n = Mathf.Clamp(Gear + d, 0, Gears.Length - 1);
+            if (n == Gear) { Say(d > 0 ? "Already in the hardest gear (" + GearText + ")." : "Already in the easiest gear (1/" + Gears.Length + ").", 3); return; }
             Gear = n; PlayerPrefs.SetInt("gch.gear", n); Shifted?.Invoke(); SendSim(true);
         }
 
@@ -136,11 +137,25 @@ namespace GCH.Sensors
         }
 
         // ---------------- BLE events ----------------
-        public void OnLog(string msg) => AddLog(msg);
+        bool scanStuck;
+        public void OnLog(string msg)
+        {
+            AddLog(msg);
+            if (msg.StartsWith("Scan failed")) scanStuck = true;
+            // connected to an FTMS machine with no indoor-bike data (a treadmill or rower): drop it and keep looking
+            if (TrainerAddr != null && TrainerKind == "FTMS" && !TrainerReady && msg == "no characteristic " + Uuids.IndoorBikeData)
+            {
+                string bad = TrainerAddr, nm = TrainerName;
+                ble.Ignore(bad); ble.Disconnect(bad); TrainerAddr = null; pendingOp = -1;
+                Say(nm + " is not a bike trainer. Still looking for yours...", 12);
+                ble.Scan("trainer", Uuids.FTMS + "," + Uuids.CPS, null, -1);
+            }
+        }
         public void OnFound(string kind, string addr, string name) => Say("Connecting to " + (string.IsNullOrEmpty(name) ? kind : name) + "...", 0);
         public void OnScanDone(string kind, bool found)
         {
             if (found) return;
+            if (scanStuck) { scanStuck = false; Say("The tablet's Bluetooth search is stuck. Swipe down, turn Bluetooth off and back on, then tap the button again.", 15); return; }
             Say(kind == "trainer" ? "No trainer found. Pedal for a few seconds to wake it, and make sure Zwift or another device is not connected to it."
               : kind == "hr" ? "No heart rate strap found. Wear it (it wakes on skin contact) and make sure your watch is not holding it."
               : "No Click found. Press a button on it so it starts advertising, and close Zwift so it is free.", 10);
@@ -273,6 +288,7 @@ namespace GCH.Sensors
             if (!force && sent.HasValue && Math.Abs(t.grade - sent.Value.grade) < 0.002 && now - sentAt < 5) return;
             if (SimOk) CpWrite(Ftms.SimParams(t.grade, t.crr, t.cw));
             else if (ResOk) CpWrite(Ftms.Resistance((int)GchMath.Clamp(Math.Round((0.2 + t.grade * 4) * resMax), 0, resMax)));
+            if (force) AddLog($"gear {GearText}  road {Ride.grade * 100:0.0}%  trainer set to {t.grade * 100:0.0}%  cad {TrainerCad ?? 0:0}  {TrainerW ?? 0:0} W");
             sent = t; sentAt = now;
         }
 

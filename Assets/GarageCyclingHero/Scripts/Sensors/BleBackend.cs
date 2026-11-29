@@ -58,6 +58,7 @@ namespace GCH.Sensors
 
         public void Scan(string kind, string servicesCsv, string namePrefix, int companyId, int timeoutMs = 15000) => Call("scan", kind, servicesCsv ?? "", namePrefix ?? "", companyId, timeoutMs);
         public void StopScan() => Call("stopScan");
+        public void Ignore(string addr) => Call("ignore", addr);
         public void Connect(string kind, string addr) => Call("connect", kind, addr);
         public void Disconnect(string addr) => Call("disconnect", addr);
         public void Subscribe(string addr, string svc, string chr, bool indicate) => Call("subscribe", addr, svc, chr, indicate);

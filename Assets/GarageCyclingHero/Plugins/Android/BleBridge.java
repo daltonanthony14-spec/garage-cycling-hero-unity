@@ -41,6 +41,11 @@ public class BleBridge {
     final BluetoothAdapter adapter;
     final Map<String, Conn> conns = new HashMap<>();
     ScanCallback scanCb;
+    final java.util.Set<String> ignored = new java.util.HashSet<>();
+    static final ParcelUuid FTMS_UUID = ParcelUuid.fromString("00001826-0000-1000-8000-00805f9b34fb");
+
+    /** Never pick this address again in a scan (e.g. a treadmill that also speaks FTMS). */
+    public void ignore(final String addr) { main.post(() -> ignored.add(addr)); }
 
     class Conn {
         String kind, addr, name;
@@ -77,7 +82,16 @@ public class BleBridge {
                 @Override public void onScanResult(int type, ScanResult r) {
                     BluetoothDevice d = r.getDevice();
                     String addr = d.getAddress();
-                    if (conns.containsKey(addr)) return;
+                    if (conns.containsKey(addr) || ignored.contains(addr)) return;
+                    // FTMS adverts carry a machine-type field; skip treadmills, rowers etc. (bit 5 = indoor bike)
+                    if ("trainer".equals(kind) && r.getScanRecord() != null) {
+                        byte[] sd = r.getScanRecord().getServiceData(FTMS_UUID);
+                        if (sd != null && sd.length >= 3 && (((sd[1] & 0xff) | ((sd[2] & 0xff) << 8)) & 0x20) == 0) {
+                            String n0 = r.getScanRecord().getDeviceName();
+                            if (ignored.add(addr)) log("Skipped " + (n0 == null ? addr : n0) + " (not a bike trainer)");
+                            return;
+                        }
+                    }
                     String nm = r.getScanRecord() != null && r.getScanRecord().getDeviceName() != null ? r.getScanRecord().getDeviceName() : d.getName();
                     if (byName && filters.isEmpty() && (nm == null || !nm.startsWith(namePrefix))) return;
                     stopScanInternal();
