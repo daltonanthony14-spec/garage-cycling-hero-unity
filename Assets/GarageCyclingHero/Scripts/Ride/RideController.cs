@@ -1,7 +1,7 @@
 // The one component in the ride scene. It loads the Raging River trail, builds the world, runs the physics,
 // places the bike and the cockpit camera, and wires up sensors, HUD and sound.
 // Editor keys: Up/Down or - / + shift (or change target power), A auto rider, Space pause, U units, M climb reps / full loop,
-// R back to the bottom, J jump to the clearcut, S sound, T fake trainer, H fake HR, [ ] fake Click presses.
+// W sample ERG workout, D data on/off, R back to the bottom, J jump to the clearcut, S sound, T fake trainer, H fake HR, [ ] fake Click presses.
 using System;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -145,6 +145,13 @@ namespace GCH
                     Hud.Note(Settings.ClimbReps ? "Climb reps: the summit puts you back at the bottom." : "Full loop: over the summit and down the singletrack.", 5);
                     break;
                 case "PAUSE": Ride.paused = !Ride.paused; break;
+                case "MENU": Ride.paused = true; break;          // the pause menu opens whenever the ride is paused
+                case "RESUME": Ride.paused = false; break;
+                case "RESTART": Ride.JumpTo(Track.StartS); Ride.RepSkip = false; Ride.paused = false; break;
+                case "ERGDEMO":   // sample workout on the HUD until intervals.icu import exists (display only)
+                    if (Hud.Workout != null) Hud.Workout = null;
+                    else { Hud.Workout = Workout.SampleSweetSpot(Settings.Ftp); Hud.Workout.Start = Ride.time; }
+                    break;
                 case "QUALITY":
                     PlayerPrefs.SetString("gch.gfx", Tablet ? "high" : "tablet"); PlayerPrefs.Save();
                     SceneManager.LoadScene(SceneManager.GetActiveScene().buildIndex); break;
@@ -164,6 +171,8 @@ namespace GCH
             if (k.sKey.wasPressedThisFrame) OnButton("SOUND");
             if (k.rKey.wasPressedThisFrame) { Ride.JumpTo(Track.StartS); Ride.RepSkip = false; }
             if (k.jKey.wasPressedThisFrame) Ride.JumpTo(2850);
+            if (k.wKey.wasPressedThisFrame) OnButton("ERGDEMO");
+            if (k.dKey.wasPressedThisFrame) Hud.DataOn = !Hud.DataOn;
             if (k.bKey.wasPressedThisFrame && GetComponent<Bench>() == null) StartBench();
 #endif
         }
