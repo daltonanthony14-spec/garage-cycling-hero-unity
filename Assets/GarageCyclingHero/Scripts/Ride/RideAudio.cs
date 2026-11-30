@@ -1,6 +1,7 @@
 // Subtle, synthesised ride sound: tyre crunch on gravel (hiss on dirt), a little wind with speed, and a quiet
-// derailleur shift: lever click, then the chain landing on the next cog (fuller clunk when it climbs to a bigger cog,
-// lighter clink when it drops to a smaller one). At the end of the cassette only a soft lever tick.
+// derailleur "deep clunk" when shifting: a faint lever click, then a heavy low clunk as the chain lands on the next cog
+// (heavier when it climbs to a bigger cog, a little lighter when it drops to a smaller one). At the end of the
+// cassette only a soft muted tap.
 // Generated in the audio thread on the camera's AudioListener, so there are no audio files to ship.
 using UnityEngine;
 
@@ -33,7 +34,7 @@ namespace GCH
             float aTire = Mathf.Clamp01(v / 6f) * (0.25f + 0.5f * rough), aWind = Mathf.Clamp01(v * v / 220f) * 0.5f;
             float crunchRate = v * (gravel > 0.5f ? 9f : 3f);                    // stones hit per second
             float kWind = 1 - Mathf.Exp(-2 * Mathf.PI * (180 + v * 40) * dt), kTire = 1 - Mathf.Exp(-2 * Mathf.PI * 900 * dt);
-            kHp = 1 - Mathf.Exp(-2 * Mathf.PI * 1800 * dt);
+            kLp = 1 - Mathf.Exp(-2 * Mathf.PI * 2000 * dt); kHp = 1 - Mathf.Exp(-2 * Mathf.PI * 120 * dt);
             while (shiftR != shiftW) { QueueShift(shiftQ[shiftR & 15]); shiftR++; }
             for (int i = 0; i < data.Length; i += ch)
             {
@@ -53,7 +54,7 @@ namespace GCH
         readonly bool[] hAct = new bool[MaxHits]; readonly int[] hWait = new int[MaxHits];
         readonly float[] hNoise = new float[MaxHits], hNoiseK = new float[MaxHits];
         readonly float[] mRe = new float[MaxHits * Modes], mIm = new float[MaxHits * Modes], mCr = new float[MaxHits * Modes], mCi = new float[MaxHits * Modes];
-        float noiseLp, kHp = 0.2f;
+        float nLp, nHp, kLp = 0.2f, kHp = 0.01f;
 
         // m = up to 4 modes as (hz, decay ms, amplitude) triples
         void Hit(float delayMs, float noiseAmp, float noiseMs, params float[] m)
@@ -61,7 +62,7 @@ namespace GCH
             int h = -1; for (int i = 0; i < MaxHits; i++) if (!hAct[i]) { h = i; break; }
             if (h < 0) return;
             float j = 1 + 0.08f * Rnd(), dt = 1f / Mathf.Max(8000, sr);          // small per-shift variation
-            hAct[h] = true; hWait[h] = Mathf.Max(0, (int)((delayMs + 4 * Rnd()) * 0.001f * sr));
+            hAct[h] = true; hWait[h] = Mathf.Max(0, (int)((delayMs + 3 * Rnd()) * 0.001f * sr));
             hNoise[h] = noiseAmp * j; hNoiseK[h] = Mathf.Exp(-dt / (noiseMs * 0.001f));
             for (int k = 0; k < Modes; k++)
             {
@@ -75,17 +76,18 @@ namespace GCH
         void QueueShift(int dir)
         {
             float v = ShiftVolume;
-            if (dir == 0) { Hit(0, 0.035f * v, 2, 3900, 4, 0.03f * v, 6100, 3, 0.015f * v); return; }      // lever only: nothing left
-            Hit(0, 0.07f * v, 3, 5200, 4, 0.05f * v, 7300, 3, 0.03f * v);                                   // lever click
+            if (dir == 0) { Hit(0, 0.03f * v, 4, 450, 10, 0.035f * v, 1100, 6, 0.012f * v); return; }           // muted tap: nothing left
+            Hit(0, 0.012f * v, 1, 2600, 3, 0.01f * v);                                                      // faint lever click
             if (dir < 0)
-            {   // easier: chain climbs onto the bigger cog - fuller clunk, then a settle tick
-                Hit(48, 0.08f * v, 2, 1250, 34, 0.12f * v, 2350, 24, 0.08f * v, 3900, 14, 0.05f * v, 210, 18, 0.09f * v);
-                Hit(80, 0.02f * v, 1.5f, 2650, 10, 0.04f * v, 4300, 6, 0.025f * v);
+            {   // easier: chain climbs onto the bigger cog - deep clunk, then the chain settling
+                Hit(30, 0.16f * v, 9, 110, 60, 0.22f * v, 330, 40, 0.13f * v, 780, 26, 0.07f * v, 1700, 12, 0.03f * v);
+                Hit(58, 0.05f * v, 4, 260, 22, 0.07f * v, 900, 10, 0.03f * v);
+                Hit(80, 0.02f * v, 3, 1400, 6, 0.02f * v);
             }
             else
-            {   // harder: chain drops onto the smaller cog - lighter clink, a little rattle
-                Hit(32, 0.05f * v, 1.5f, 1650, 24, 0.08f * v, 2950, 17, 0.055f * v, 4700, 10, 0.03f * v, 260, 14, 0.04f * v);
-                Hit(54, 0.015f * v, 1, 3300, 7, 0.025f * v, 5200, 5, 0.015f * v);
+            {   // harder: chain drops onto the smaller cog - a little lighter clunk
+                Hit(26, 0.12f * v, 7, 135, 48, 0.17f * v, 400, 32, 0.10f * v, 900, 20, 0.06f * v, 1900, 10, 0.025f * v);
+                Hit(48, 0.03f * v, 3, 320, 16, 0.045f * v);
             }
         }
 
@@ -106,8 +108,8 @@ namespace GCH
                 }
                 if (left < 1e-5f) hAct[h] = false;
             }
-            noiseLp += kHp * (nz - noiseLp);
-            return o + (nz - noiseLp);   // burst high-passed so it reads as a click, not a thump
+            nLp += kLp * (nz - nLp); nHp += kHp * (nLp - nHp);
+            return o + (nLp - nHp);      // burst band-limited (120 Hz - 2 kHz) so it reads as a thunk, not a hiss
         }
     }
 }
