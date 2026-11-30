@@ -199,8 +199,8 @@ namespace GCH.Sensors
             double m = sim.TotalKg, g = 9.81;
             double crr = Math.Min(sim.Crr, 0.0254), cw = Math.Min(sim.WindCoeff, 2.54);
             if (sim.paused) return new Target { grade = 0, crr = 0.004, cw = cw };
-            double road = sim.grade >= 0 ? sim.grade * feel : sim.grade;   // "trainer feel" softens climbs only
-            road += sim.Crr - crr;                                          // dirt rolls slower than FTMS can express
+            double hill = sim.grade >= 0 ? sim.grade * feel : sim.grade;   // "trainer feel" softens climbs only
+            double road = hill + (sim.Crr - crr);                           // dirt rolls slower than FTMS can express
             if (gearsOn)
             {
                 // Virtual gears (like Zwift's Cog shifting). The real bike on the trainer is always 42T x 14T Cog.
@@ -215,7 +215,7 @@ namespace GCH.Sensors
                 double R = gears[gear];
                 double cadHz = trainerCad.HasValue && trainerCad.Value > 15 ? trainerCad.Value / 60 : 0;
                 double v = cadHz > 0 ? cadHz * R * circ : Math.Max(0, sim.v);
-                double F = m * g * (road + sim.Crr) + sim.WindCoeff * v * v;
+                double F = m * g * (hill + sim.Crr) + sim.WindCoeff * v * v;   // full rolling counted once (heavy MTB tyres go past FTMS's 0.0254 cap)
                 double Ft = F * R / TrainerRatio * gain;   // gain: the trainer's own correction, learned on the ride (SensorHub.AutoGain)
                 double tg = Ft / (TrainerAssumedKg * g) - TrainerCrr;
                 return new Target { grade = GchMath.Clamp(tg, -0.10, 0.25), crr = TrainerCrr, cw = 0, watts = Math.Max(0, F * v) };

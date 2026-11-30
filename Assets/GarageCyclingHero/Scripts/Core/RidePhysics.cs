@@ -49,8 +49,9 @@ namespace GCH
 
         public bool Mtb => Set.Bike == BikeKind.Mtb;
         /// <summary>Extra rolling resistance of Tony's MTB tyres (Specialized gravity casing, grippy knobbies) over the
-        /// track's base values, which fit a fast gravel tyre (the Shafer's 700x50c). Loose gravel road: ~0.012 -> ~0.022.</summary>
-        public const double MtbTireExtra = 0.0095;
+        /// track's base values, which fit a fast gravel tyre (the Shafer's 700x50c). Loose gravel road: ~0.013 -> ~0.026, about
+        /// double. Tuned so Tony's real Raging River summit times (58-64 min, 208 lb + 36 lb) work out to ~176-194 W.</summary>
+        public const double MtbTireExtra = 0.013;
         public double TireCrr(double surface) => Mtb ? surface + MtbTireExtra : surface;
 
         public RidePhysics(Track track, RideSettings set)
