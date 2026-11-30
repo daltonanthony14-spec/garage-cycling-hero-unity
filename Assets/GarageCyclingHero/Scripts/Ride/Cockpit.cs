@@ -12,6 +12,23 @@ namespace GCH
             pivot.localPosition = new Vector3(0, 0.98f, 0.40f);
             steer = pivot;
 
+            // Modelled cockpit (Blender, Art/Blender/cockpit_mtb.py -> Resources/Models/MTB_Cockpit.fbx), built in bike space.
+            // MTB_Steering (bars, stem, fork, tyre, computer, gloves) turns with the pivot; MTB_Frame stays with the bike.
+            var model = Resources.Load<GameObject>("Models/MTB_Cockpit");
+            if (model != null)
+            {
+                var inst = Object.Instantiate(model, bike, false); inst.name = "Cockpit model";
+                inst.transform.localPosition = Vector3.zero; inst.transform.localRotation = Quaternion.Euler(0, 180, 0);   // FBX import turns the Blender (+Y forward) parts to face -z inst.transform.localScale = Vector3.one;
+                var renderers = inst.GetComponentsInChildren<MeshRenderer>(true);
+                foreach (var r in renderers)
+                {
+                    r.sharedMaterial = mat; r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; r.receiveShadows = false;
+                }
+                var st = inst.transform.Find("MTB_Steering");
+                if (st != null) { st.SetParent(pivot, true); return st; }
+                return inst.transform;
+            }
+
             var mk = new MeshKit(); var rnd = new System.Random(3);
             Color alloy = new Color(0.10f, 0.10f, 0.11f), grip = new Color(0.05f, 0.05f, 0.05f);
             Color glove = new Color(0.13f, 0.13f, 0.14f), glovePanel = new Color(0.26f, 0.27f, 0.28f), tab = new Color(0.32f, 0.30f, 0.28f);

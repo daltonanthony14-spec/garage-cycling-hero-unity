@@ -17,7 +17,7 @@ namespace GCH.Sensors
     {
         public RidePhysics Ride;
         public event Action<string, float> Note;      // message, seconds
-        public event Action Shifted;                  // for the shift tick sound
+        public event Action<int> Shifted;             // shift sound: +1 harder, -1 easier, 0 = already at the end
 
         readonly BleBackend ble = new BleBackend();
 
@@ -269,8 +269,8 @@ namespace GCH.Sensors
         void Shift(int d)
         {
             int n = Mathf.Clamp(Gear + d, 0, Gears.Length - 1);
-            if (n == Gear) { Say(d > 0 ? "Already in the hardest gear (" + GearText + ")." : "Already in the easiest gear (1/" + Gears.Length + ").", 3); return; }
-            Gear = n; PlayerPrefs.SetInt("gch.gear", n); lastShiftAt = Time.realtimeSinceStartup; Shifted?.Invoke(); SendSim(true);
+            if (n == Gear) { Shifted?.Invoke(0); Say(d > 0 ? "Already in the hardest gear (" + GearText + ")." : "Already in the easiest gear (1/" + Gears.Length + ").", 3); return; }
+            Gear = n; PlayerPrefs.SetInt("gch.gear", n); lastShiftAt = Time.realtimeSinceStartup; Shifted?.Invoke(d > 0 ? 1 : -1); SendSim(true);
         }
 
         public void SetSwap(bool on) { Clicks.Swap = on; PlayerPrefs.SetInt("gch.swap", on ? 1 : 0); }

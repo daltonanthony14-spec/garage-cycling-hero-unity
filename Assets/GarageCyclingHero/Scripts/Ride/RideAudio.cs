@@ -1,4 +1,6 @@
-// Subtle, synthesised ride sound: tyre crunch on gravel (hiss on dirt), a little wind with speed, a quiet shift tick.
+// Subtle, synthesised ride sound: tyre crunch on gravel (hiss on dirt), a little wind with speed, and a quiet
+// derailleur shift: lever click, then the chain landing on the next cog (fuller clunk when it climbs to a bigger cog,
+// lighter clink when it drops to a smaller one). At the end of the cassette only a soft lever tick.
 // Generated in the audio thread on the camera's AudioListener, so there are no audio files to ship.
 using UnityEngine;
 
@@ -8,28 +10,31 @@ namespace GCH
     public sealed class RideAudio : MonoBehaviour
     {
         public float Volume = 0.22f;
+        public float ShiftVolume = 1f;                // shift sound relative to tyres and wind
         volatile float speed, rough, gravel, on = 1;
-        volatile int tick;
-        float lp1, lp2, wind, crunchEnv, tickEnv, tickPh; uint seed = 12345;
+        float lp1, lp2, wind, crunchEnv; uint seed = 12345;
         int sr;
 
         void Awake() { sr = AudioSettings.outputSampleRate; on = PlayerPrefs.GetInt("gch.sound", 1); }
 
         public bool On { get => on > 0.5f; set { on = value ? 1 : 0; PlayerPrefs.SetInt("gch.sound", value ? 1 : 0); } }
         public void SetRide(float v, float r, bool onGravel) { speed = v; rough = r; gravel = onGravel ? 1 : 0; }
-        public void Tick() { tick++; }
+
+        // +1 harder (smaller cog), -1 easier (bigger cog), 0 = already at the end of the cassette.
+        public void Shift(int dir) { shiftQ[shiftW & 15] = dir; shiftW++; }
+        readonly int[] shiftQ = new int[16]; volatile int shiftW; int shiftR;
 
         float Rnd() { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return (seed & 0xffffff) / 8388608f - 1f; }
 
         void OnAudioFilterRead(float[] data, int ch)
         {
-            if (on < 0.5f) return;
+            if (on < 0.5f) { shiftR = shiftW; return; }   // presses made while muted never play later
             float v = speed, dt = 1f / Mathf.Max(8000, sr);
             float aTire = Mathf.Clamp01(v / 6f) * (0.25f + 0.5f * rough), aWind = Mathf.Clamp01(v * v / 220f) * 0.5f;
             float crunchRate = v * (gravel > 0.5f ? 9f : 3f);                    // stones hit per second
             float kWind = 1 - Mathf.Exp(-2 * Mathf.PI * (180 + v * 40) * dt), kTire = 1 - Mathf.Exp(-2 * Mathf.PI * 900 * dt);
-            int t0 = tick;
-            if (t0 != lastTick) { lastTick = t0; tickEnv = 1; }
+            kHp = 1 - Mathf.Exp(-2 * Mathf.PI * 1800 * dt);
+            while (shiftR != shiftW) { QueueShift(shiftQ[shiftR & 15]); shiftR++; }
             for (int i = 0; i < data.Length; i += ch)
             {
                 float n = Rnd();
@@ -38,12 +43,71 @@ namespace GCH
                 crunchEnv *= 0.993f;
                 float tire = lp1 * aTire * 0.6f + n * crunchEnv * aTire * 0.35f * gravel;
                 lp2 += kWind * (Rnd() - lp2); wind = lp2 * aWind;                   // wind
-                float tk = 0;
-                if (tickEnv > 0.001f) { tickPh += 3200f * dt; tk = Mathf.Sin(tickPh * 6.2832f) * tickEnv * 0.25f * Rnd(); tickEnv *= 0.985f; }
-                float s = (tire + wind + tk) * Volume;
+                float s = (tire + wind + ShiftSample()) * Volume;
                 for (int c = 0; c < ch; c++) data[i + c] += s;
             }
         }
-        int lastTick;
+
+        // ---- shift sound: a few short "hits", each a noise burst plus damped metal modes (rotating phasors) ----
+        const int MaxHits = 8, Modes = 4;
+        readonly bool[] hAct = new bool[MaxHits]; readonly int[] hWait = new int[MaxHits];
+        readonly float[] hNoise = new float[MaxHits], hNoiseK = new float[MaxHits];
+        readonly float[] mRe = new float[MaxHits * Modes], mIm = new float[MaxHits * Modes], mCr = new float[MaxHits * Modes], mCi = new float[MaxHits * Modes];
+        float noiseLp, kHp = 0.2f;
+
+        // m = up to 4 modes as (hz, decay ms, amplitude) triples
+        void Hit(float delayMs, float noiseAmp, float noiseMs, params float[] m)
+        {
+            int h = -1; for (int i = 0; i < MaxHits; i++) if (!hAct[i]) { h = i; break; }
+            if (h < 0) return;
+            float j = 1 + 0.08f * Rnd(), dt = 1f / Mathf.Max(8000, sr);          // small per-shift variation
+            hAct[h] = true; hWait[h] = Mathf.Max(0, (int)((delayMs + 4 * Rnd()) * 0.001f * sr));
+            hNoise[h] = noiseAmp * j; hNoiseK[h] = Mathf.Exp(-dt / (noiseMs * 0.001f));
+            for (int k = 0; k < Modes; k++)
+            {
+                int q = h * Modes + k;
+                if (k * 3 + 2 >= m.Length) { mRe[q] = mIm[q] = mCr[q] = mCi[q] = 0; continue; }
+                float hz = m[k * 3] * (1 + 0.04f * Rnd()), r = Mathf.Exp(-dt / (m[k * 3 + 1] * 0.001f)), w = 2 * Mathf.PI * hz * dt;
+                mCr[q] = r * Mathf.Cos(w); mCi[q] = r * Mathf.Sin(w); mRe[q] = m[k * 3 + 2] * j; mIm[q] = 0;
+            }
+        }
+
+        void QueueShift(int dir)
+        {
+            float v = ShiftVolume;
+            if (dir == 0) { Hit(0, 0.035f * v, 2, 3900, 4, 0.03f * v, 6100, 3, 0.015f * v); return; }      // lever only: nothing left
+            Hit(0, 0.07f * v, 3, 5200, 4, 0.05f * v, 7300, 3, 0.03f * v);                                   // lever click
+            if (dir < 0)
+            {   // easier: chain climbs onto the bigger cog - fuller clunk, then a settle tick
+                Hit(48, 0.08f * v, 2, 1250, 34, 0.12f * v, 2350, 24, 0.08f * v, 3900, 14, 0.05f * v, 210, 18, 0.09f * v);
+                Hit(80, 0.02f * v, 1.5f, 2650, 10, 0.04f * v, 4300, 6, 0.025f * v);
+            }
+            else
+            {   // harder: chain drops onto the smaller cog - lighter clink, a little rattle
+                Hit(32, 0.05f * v, 1.5f, 1650, 24, 0.08f * v, 2950, 17, 0.055f * v, 4700, 10, 0.03f * v, 260, 14, 0.04f * v);
+                Hit(54, 0.015f * v, 1, 3300, 7, 0.025f * v, 5200, 5, 0.015f * v);
+            }
+        }
+
+        float ShiftSample()
+        {
+            float o = 0, nz = 0;
+            for (int h = 0; h < MaxHits; h++)
+            {
+                if (!hAct[h]) continue;
+                if (hWait[h] > 0) { hWait[h]--; continue; }
+                nz += Rnd() * hNoise[h]; float left = hNoise[h]; hNoise[h] *= hNoiseK[h];
+                for (int k = 0; k < Modes; k++)
+                {
+                    int q = h * Modes + k;
+                    float re = mRe[q], im = mIm[q];
+                    mRe[q] = re * mCr[q] - im * mCi[q]; mIm[q] = re * mCi[q] + im * mCr[q];
+                    o += mIm[q]; left += Mathf.Abs(re) + Mathf.Abs(im);
+                }
+                if (left < 1e-5f) hAct[h] = false;
+            }
+            noiseLp += kHp * (nz - noiseLp);
+            return o + (nz - noiseLp);   // burst high-passed so it reads as a click, not a thump
+        }
     }
 }
