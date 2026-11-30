@@ -120,7 +120,7 @@ namespace GCH
         {
             var V = Ride.Vib;
             float bob = Ride.cad > 0 ? 0.006f * Mathf.Sin((float)Ride.crank * 2) : 0, sway = Ride.cad > 0 ? 0.004f * Mathf.Sin((float)Ride.crank) : 0;
-            Vector3 e = new Vector3(sway, 1.52f + bob, -0.11f); const float pitch = 0.44f;
+            Vector3 e = new Vector3(sway, 1.45f + bob, -0.11f); const float pitch = 0.44f;
             Vector3 t = new Vector3(sway, e.y - Mathf.Sin(pitch), e.z + Mathf.Cos(pitch));
             e.y += (float)(V.y + V.buzz); t.y += (float)(V.y + V.buzz + V.p + V.buzzP); e.x += (float)V.r * 0.3f; t.x += (float)V.r * 0.3f;
             t.x += Mathf.Clamp(-(float)Track.ArrAt(Track.KAP, Ride.s + 9) * 7, -0.22f, 0.22f);   // eyes lead into the corner

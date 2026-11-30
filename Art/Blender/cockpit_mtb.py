@@ -215,6 +215,9 @@ def build_cockpit(coll):
         gp = [bar_pt(x) for x in gx]
         def gripcol(i, j, rd, t): return C['rubber'] if (j % 4 != 0 or i % 2) else srgb(.06, .06, .06)
         parts.sweep(gp, 0.0165, 12, gripcol, cap0=None, cap1='flat', ring_col=C['black'])
+        # tapered end flange, a little wider than the grip
+        fx = [sg * (HALF - 0.016), sg * (HALF - 0.008), sg * (HALF - 0.002), sg * (HALF + 0.004)]
+        parts.sweep([bar_pt(x) for x in fx], [0.0166, 0.0182, 0.0196, 0.0192], 12, C['rubber'], cap0=None, cap1='flat', ring_col=C['black'])
         lr = [bar_pt(sg * (GRIP0 - 0.008)), bar_pt(sg * (GRIP0 + 0.002))]
         parts.sweep(lr, 0.0175, 12, C['red'])                                              # red lock ring
         # brake: clamp, master cylinder/reservoir pointing inboard-up, lever blade forward-out
@@ -228,8 +231,10 @@ def build_cockpit(coll):
         blade = [piv + fwd * 0.006, piv + fwd * 0.016 + a * 0.02 - up * 0.004, piv + fwd * 0.018 + a * 0.05 - up * 0.012, piv + fwd * 0.014 + a * 0.068 - up * 0.016]
         parts.sweep(catmull(blade, 3), 0.0055, 8, C['black'], cap1='round', squash=[(1.0, 1.7)] * len(catmull(blade, 3)))
         # hose: from master cylinder, arcs forward and down toward the fork
-        h0 = mc - a * 0.03 + fwd * 0.008
-        hose = [h0, h0 + fwd * 0.05 + up * 0.02 - a * 0.03, PIVOT + V((sg * 0.09, 0.14, -0.02)), PIVOT + V((sg * 0.07, 0.17, -0.12)), PIVOT + V((sg * 0.075, 0.13, -0.24))]
+        # hose: leaves the inboard end of the reservoir, runs toward the stem, then drops in front of the head tube
+        h0 = mc - a * 0.037 + fwd * 0.002
+        hose = [h0, h0 - a * 0.045 + fwd * 0.012 + up * 0.004, PIVOT + V((sg * 0.12, 0.095, 0.015)), PIVOT + V((sg * 0.06, 0.13, -0.06)),
+                PIVOT + V((sg * 0.06, 0.15, -0.14)), PIVOT + V((sg * 0.075, 0.13, -0.24))]
         parts.sweep(catmull(hose, 4), 0.0028, 6, C['black'], cap0=None, cap1=None)
         # under-bar control: shifter pod on the right, dropper paddle on the left
         uc, ua, uup, ufwd = grip_frame(sg * 0.205)
@@ -322,60 +327,58 @@ def glove_right():
             if rd.dot(out) < -0.25: return C['gBlack']
             return C['orange']
         return f
-    fingers = [  # along-bar offset, radius scale, path angle offsets, length scale
-        ('middle', -0.020, 1.04, 0), ('ring', 0.001, 0.98, 0), ('pinky', 0.021, 0.86, -12)]
+    def outward(p):
+        dd = p - g; dd -= a * dd.dot(a); return dd.normalized()
+    fingers = [  # name, along-bar offset, radius scale, curl angle offset
+        ('middle', -0.019, 1.04, 0), ('ring', 0.001, 0.98, -2), ('pinky', 0.020, 0.86, -14)]
     for name, al, rs, dth in fingers:
-        knots = [P(70, 0.044, al * 0.8), P(105 + dth * 0.3, 0.034, al), P(182 + dth, 0.0275, al), P(240 + dth, 0.0262, al), P(282 + dth, 0.0255, al)]
-        pts = catmull(knots, 3)
-        n = len(pts); rad = [0.0108 * rs * lerp(1.05, 0.86, k / (n - 1)) for k in range(n)]
-        outs = []
-        for p in pts:
-            d = p - g; d -= a * d.dot(a); outs.append(d.normalized())
+        knots = [P(78, 0.036, al * 0.7), P(108, 0.0295, al), P(180 + dth, 0.0275, al), P(238 + dth, 0.0265, al), P(280 + dth, 0.026, al)]
+        pts = catmull(knots, 3); n = len(pts)
+        rad = [0.0099 * rs * lerp(1.06, 0.86, k / (n - 1)) for k in range(n)]
+        outs = [outward(p) for p in pts]
         m.sweep(pts, rad, 8, fcol_for(lambda i, outs=outs: outs[i]), cap0=None, cap1='round')
-    # index finger on the lever blade
-    knots = [P(72, 0.046, -0.036), P(108, 0.036, -0.044), P(148, 0.05, -0.05), P(182, 0.06, -0.053), P(206, 0.054, -0.054)]
-    pts = catmull(knots, 3); n = len(pts); rad = [0.0104 * lerp(1.05, 0.86, k / (n - 1)) for k in range(n)]
-    outs = []
-    for p in pts:
-        d = p - g; d -= a * d.dot(a); outs.append(d.normalized())
+    # index finger along the lever blade, tip hooked over its end
+    knots = [P(78, 0.037, -0.03), P(110, 0.031, -0.04), P(160, 0.048, -0.046), P(188, 0.059, -0.049), P(210, 0.057, -0.05)]
+    pts = catmull(knots, 3); n = len(pts); rad = [0.0097 * lerp(1.06, 0.86, k / (n - 1)) for k in range(n)]
+    outs = [outward(p) for p in pts]
     m.sweep(pts, rad, 8, fcol_for(lambda i, outs=outs: outs[i]), cap0=None, cap1='round')
-    # back of the hand / palm
-    W = g + a * (-0.014) - fwd * 0.066 + up * 0.022          # wrist centre
-    K = P(100, 0.037, -0.012)                                 # knuckle line centre
+    # back of the hand: a flatter shell from the wrist (behind the bar) to the knuckles (top-front), palm resting on the grip
+    W = P(18, 0.05, -0.012)                                   # wrist centre
+    K = P(100, 0.031, -0.008)                                 # knuckle line centre
     d = (K - W).normalized(); n_ = a.cross(d).normalized()
     if n_.dot(up) < 0: n_ = -n_
-    ctr = lerp(W, K, 0.55) + n_ * 0.002
-    hx, hy, hz = 0.047, 0.05, 0.019
+    hx, hy, hz = 0.044, (K - W).length / 2 + 0.012, 0.015
+    ctr = lerp(W, K, 0.5) + n_ * 0.004
     def handcol(l):
-        if l.z < -0.35: return C['gBlack']                    # palm side
-        if l.x < -0.8 and l.z < 0.3: return C['gBlack']       # thumb-side edge
+        if l.z < -0.3: return C['gBlack']                     # palm side
+        if l.x < -0.85 and l.z < 0.35: return C['gBlack']     # thumb-side edge
         return C['orange']
-    m.blob(ctr, a * hx, d * hy, n_ * hz, 14, 9, handcol, e=2.2)
-    # white graphic on the back of the hand: a double chevron pointing to the fingers (generic, unbranded)
-    def onback(u, v):  # u along fingers, v along bar -> point on the ellipsoid top
-        q = 1 - (u / hy) ** 2 - (v / hx) ** 2
-        return ctr + d * u + a * v + n_ * (hz * max(q, 0) ** (1 / 2.2) + 0.0009)
+    m.blob(ctr, a * hx, d * hy, n_ * hz, 14, 9, handcol, e=2.4)
+    m.blob(K + n_ * 0.003 + d * 0.002, a * 0.041, d * 0.011, n_ * 0.011, 12, 6, C['orange'])   # knuckle ridge
+    def onback(u, v):  # u along fingers, v along bar -> point on the shell top
+        q = 1 - abs(u / hy) ** 2.4 - abs(v / hx) ** 2.4
+        return ctr + d * u + a * v + n_ * (hz * max(q, 0) ** (1 / 2.4) + 0.0009)
     for du in (-0.012, 0.004):
-        line = [(-0.016 + du, -0.024), (0.004 + du, 0.0), (-0.016 + du, 0.024)]
+        line = [(-0.010 + du, -0.017), (0.006 + du, 0.0), (-0.010 + du, 0.017)]
         for (u0, v0), (u1, v1) in zip(line, line[1:]):
             steps = 4
             for k in range(steps):
                 ua, va = lerp(u0, u1, k / steps), lerp(v0, v1, k / steps); ub, vb = lerp(u0, u1, (k + 1) / steps), lerp(v0, v1, (k + 1) / steps)
-                tdir = V((ub - ua, vb - va)).normalized(); w = 0.0028
+                tdir = V((ub - ua, vb - va)).normalized(); w = 0.0026
                 nu, nv = -tdir.y * w, tdir.x * w
                 q = [m.vert(onback(ua + nu, va + nv)), m.vert(onback(ub + nu, vb + nv)), m.vert(onback(ub - nu, vb - nv)), m.vert(onback(ua - nu, va - nv))]
                 if (onback(ub, vb) - onback(ua, va)).cross(onback(ua + nu, va + nv) - onback(ua, va)).dot(n_) < 0: q.reverse()
                 m.face(q, C['white'])
-    # thumb: wraps under the bar (black palm side, orange back)
-    tk = [W + a * (-0.026) + d * 0.025 - n_ * 0.008, P(-15, 0.03, -0.042), P(-65, 0.0265, -0.034), P(-108, 0.0255, -0.026)]
-    pts = catmull(tk, 3); n = len(pts)
-    m.sweep(pts, [0.0118 * lerp(1.0, 0.85, k / (n - 1)) for k in range(n)], 8,
-            lambda i, j, rd, t: C['orange'] if rd.dot(up) > 0.3 and i < n * 0.4 else C['gBlack'], cap0=None, cap1='round')
-    # short cuff toward the (absent) forearm, black binding, closed end
-    F = (-fwd * 0.7 + up * 0.4).normalized()
-    c0 = W + F * 0.004; c1 = W + F * 0.024; c2 = W + F * 0.032
-    m.sweep([lerp(W, K, 0.1), c0, c1], [0.026, 0.024, 0.0235], 12, C['orange'], cap0=None, cap1=None, squash=[(1.15, 0.75)] * 3, roll=a)
-    m.sweep([c1, c1 + F * 0.007, c2], [0.0235, 0.024, 0.023], 12, lambda i, j, rd, t: C['gBlack'] if i == 0 else C['oDark'], cap0=None, cap1='round', squash=[(1.15, 0.75)] * 3, roll=a)
+    # thumb: from the inboard heel of the hand, down behind the bar and wrapped underneath toward the fingers
+    tk = [W + a * (-0.024) + d * 0.03 - n_ * 0.004, P(-10, 0.033, -0.044), P(-55, 0.0275, -0.04), P(-100, 0.026, -0.033), P(-135, 0.026, -0.026)]
+    pts = catmull(tk, 3); n = len(pts); touts = [outward(p) for p in pts]
+    m.sweep(pts, [0.0115 * lerp(1.0, 0.8, k / (n - 1)) for k in range(n)], 8,
+            lambda i, j, rd, t: C['orange'] if rd.dot(touts[i]) > 0.3 and i < n * 0.55 else C['gBlack'], cap0=None, cap1='round')
+    # short cuff toward the (absent) forearm with a black binding
+    F = (-fwd * 0.92 + up * 0.25).normalized()
+    c0 = lerp(W, K, 0.05); c1 = W + F * 0.012; c2 = W + F * 0.022; c3 = W + F * 0.028
+    m.sweep([c0, c1, c2], [0.025, 0.023, 0.022], 12, C['orange'], cap0=None, cap1=None, squash=[(1.15, 0.78)] * 3, roll=a)
+    m.sweep([c2, c3], [0.022, 0.0222], 12, C['gBlack'], cap0=None, cap1='flat', ring_col=C['gBlack'], squash=[(1.15, 0.78)] * 2, roll=a)
     return m
 
 def mirror_x(mb):
