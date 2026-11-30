@@ -48,6 +48,10 @@ namespace GCH
         public readonly Vibration Vib = new Vibration();
 
         public bool Mtb => Set.Bike == BikeKind.Mtb;
+        /// <summary>Extra rolling resistance of Tony's MTB tyres (Specialized gravity casing, grippy knobbies) over the
+        /// track's base values, which fit a fast gravel tyre (the Shafer's 700x50c). Loose gravel road: ~0.012 -> ~0.022.</summary>
+        public const double MtbTireExtra = 0.0095;
+        public double TireCrr(double surface) => Mtb ? surface + MtbTireExtra : surface;
 
         public RidePhysics(Track track, RideSettings set)
         {
@@ -82,7 +86,7 @@ namespace GCH
             if (paused) { Vib.buzz = Vib.buzzP = 0; return; }
             var T = Track.At(s); double gr = T.g;
             grade = GchMath.Lerp(grade, gr, 1 - Math.Exp(-dt * 3));
-            var sf = Track.SurfAt(s); Crr = sf.crr; rough = sf.rough;
+            var sf = Track.SurfAt(s); Crr = TireCrr(sf.crr); rough = sf.rough;
             live = ExtLive(now);
             double P;
             if (live)
@@ -192,7 +196,7 @@ namespace GCH
             {
                 double gr = track.At(ph.s).g;
                 grade = GchMath.Lerp(grade, gr, 1 - Math.Exp(-dt * 3));
-                ph.Crr = track.SurfAt(ph.s).crr;
+                ph.Crr = ph.TireCrr(track.SurfAt(ph.s).crr);
                 ph.Advance(dt, watts, gr);
                 ph.s = (ph.s + ph.v * dt) % track.L; d += ph.v * dt; t += dt;
             }
